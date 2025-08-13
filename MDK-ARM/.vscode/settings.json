@@ -1,0 +1,36 @@
+{
+  "MicroPython.executeButton": [
+    {
+      "text": "▶",
+      "tooltip": "运行",
+      "alignment": "left",
+      "command": "extension.executeFile",
+      "priority": 3.5
+    }
+  ],
+  "MicroPython.syncButton": [
+    {
+      "text": "$(sync)",
+      "tooltip": "同步",
+      "alignment": "left",
+      "command": "extension.execute",
+      "priority": 4
+    }
+  ],
+  "files.associations": {
+    "protocol.h": "c",
+    "main.h": "c",
+    "pid.h": "c",
+    "motor.h": "c",
+    "tim.h": "c",
+    "adc.h": "c",
+    "bluetooth.h": "c",
+    "usart.h": "c",
+    "stdio.h": "c",
+    "stdlib.h": "c",
+    "math.h": "c",
+    "encoder.h": "c",
+    "freertos.h": "c",
+    "oled.h": "c"
+  }
+}

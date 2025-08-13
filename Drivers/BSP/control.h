@@ -1,0 +1,9 @@
+#ifndef __CONTROL_H
+#define __CONTROL_H
+
+#include "main.h"
+
+void Control_Outer_10ms(void);
+void Control_Speed_5ms(void);
+
+#endif
