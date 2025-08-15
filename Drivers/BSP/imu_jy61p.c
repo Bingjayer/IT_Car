@@ -3,6 +3,8 @@
 static IMUState_t imu;
 static uint8_t f[11];
 static uint8_t idx;
+static float yaw_offset = 0.0f;   // 偏航角偏移量，用于校准
+static float last_raw_yaw = 0.0f; // 上一次原始偏航角
 
 /*
  * @brief 解析IMU数据
@@ -25,7 +27,9 @@ static void parse(void)
         int16_t y = f[6] | (f[7] << 8);
         imu.roll = r / 32768.0f * 180.f;
         imu.pitch = p / 32768.0f * 180.f;
-        imu.yaw = y / 32768.0f * 180.f;
+        float raw_yaw = y / 32768.0f * 180.f;
+        last_raw_yaw = raw_yaw;
+        imu.yaw = normalize_angle(raw_yaw - yaw_offset);
     }
 }
 
@@ -44,4 +48,20 @@ void IMU_RxByte(uint8_t b)
 void IMU_Get(IMUState_t *out)
 {
     *out = imu;
+}
+
+static inline float normalize_angle(float a)
+{
+    while (a > 180.0f)
+        a -= 360.0f;
+    while (a < -180.0f)
+        a += 360.0f;
+    return a;
+}
+
+// 归零：把当前 yaw 作为零点
+void IMU_ZeroYaw(void)
+{
+    yaw_offset = last_raw_yaw;
+    imu.yaw = 0.0f;
 }

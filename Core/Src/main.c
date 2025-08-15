@@ -119,6 +119,9 @@ int main(void)
   protocol_init();
   OLED_Init();
   OLED_Clear(); // 清屏
+  HAL_Delay(200);
+  IMU_ZeroYaw(); // 软件归零陀螺仪偏航角
+  Control_SetYawTarget(0.0f);
   /* USER CODE END 2 */
 
   /* Call init function for freertos objects (in cmsis_os2.c) */

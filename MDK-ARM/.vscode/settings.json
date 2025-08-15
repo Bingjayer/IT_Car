@@ -31,6 +31,10 @@
     "math.h": "c",
     "encoder.h": "c",
     "freertos.h": "c",
-    "oled.h": "c"
+    "oled.h": "c",
+    "control.h": "c",
+    "imu_jy61p.h": "c",
+    "line_sensor.h": "c",
+    "pose.h": "c"
   }
 }

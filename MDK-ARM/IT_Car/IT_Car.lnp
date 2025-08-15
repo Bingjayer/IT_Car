@@ -51,6 +51,8 @@
 "it_car\motor.o"
 "it_car\pid.o"
 "it_car\protocol.o"
+"it_car\control.o"
+"it_car\pose.o"
 --strict --scatter "IT_Car\IT_Car.sct"
 --summary_stderr --info summarysizes --map --load_addr_map_info --xref --callgraph --symbols
 --info sizes --info totals --info unused --info veneers

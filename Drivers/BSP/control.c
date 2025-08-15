@@ -7,99 +7,393 @@
 #include "control.h"
 #include <math.h>
 
-static float g_alpha = 0.6f;
-static float g_wheelbase = 0.15f;
-static float g_v_limit = 0.5f;
-static float g_w_limit = 120.0f; // deg/s
-static float g_last_v_base = 0;
-static float g_acc_limit = 0.4f; // m/s^2
-static float g_yaw_target = 0;
-static float g_pos_target = 0.0f;
-static uint8_t g_mode = 1; // TRACK
+#define PWM_MAX 1000.0f
+#define BASE_PWM_MAX 900.0f           /* 位置/巡航基础 PWM 上限（留余量给差分） */
+#define BASE_PWM_MIN_START 120.0f     /* 起步最小基础 PWM（克服静摩擦） */
+#define DIFF_PWM_LIMIT_DEFAULT 400.0f /* 线路/角度差分 PWM 限幅 */
+#define ALPHA_DEFAULT 0.6f            /* 线路:角度 融合权重 */
+#define ACC_PWM_STEP_DEFAULT 40.0f    /* 每 10ms 基础 PWM 最大增加量 */
+#define DEC_PWM_STEP_DEFAULT 60.0f    /* 每 10ms 基础 PWM 最大减少量（制动） */
+#define CRUISE_PWM_DEFAULT 300.0f     /* 循迹模式巡航基础 PWM */
+#define POS_TOLERANCE_PULSES 50       /* 位置完成：剩余脉冲阈值 */
+#define SPEED_PULSE_FULL_EST 40.0f    /* 满 PWM (~BASE_PWM_MAX) 时 每10ms 平均脉冲数(需实测) */
+#define BRAKE_DISTANCE_PULSES 800     /* 进入减速区域的“估计制动距离”脉冲（粗略） */
 
-// 供协议发送的外部变量
-float g_w_line_out = 0, g_w_yaw_out = 0, g_line_err = 0, g_yaw_meas = 0;
+static uint8_t g_mode = CTRL_MODE_TUNE; // 运行模式
 
-static float limit(float v, float m)
+static float g_alpha = ALPHA_DEFAULT;                   // 线路:角度 融合权重
+static float g_diff_limit = DIFF_PWM_LIMIT_DEFAULT;     // 线路/角度差分 PWM 限幅
+static float g_acc_pwm_step = ACC_PWM_STEP_DEFAULT;     // 每 10ms 基础 PWM 最大增加量
+static float g_dec_pwm_step = DEC_PWM_STEP_DEFAULT;     // 每 10ms 基础 PWM 最大减少量（制动）
+static float g_cruise_pwm = CRUISE_PWM_DEFAULT;         // 循迹模式巡航基础 PWM
+static int32_t g_pos_target_pulses = 0;                 // 位置目标脉冲数
+static int32_t g_pos_tol_pulses = POS_TOLERANCE_PULSES; // 位置完成：剩余脉冲阈值
+uint8_t g_pos_done = 0;                                 // 位置完成标志
+
+/* 速度反馈 -> “等效 PWM” 映射因子：
+   speed_feedback_pwm = pulses_10ms * (BASE_PWM_MAX / SPEED_PULSE_FULL_EST) */
+static float g_speed_k = (BASE_PWM_MAX / SPEED_PULSE_FULL_EST);
+
+static float g_yaw_target = 0.0f; // 目标航向（角度）
+static uint8_t g_yaw_adapt_enable = 0;
+static float g_line2yaw_k = 0.3f; // 每 10ms： yaw += -line_error * k (度)
+
+static float g_base_pwm_last = 0.0f; // 上一周期基础 PWM
+
+float g_pos_err = 0.0f;         // 位置误差
+float g_base_pwm_ref = 0.0f;    // 参考基础 PWM
+float g_w_mix_pwm = 0.0f;       // 速度与航向混合 PWM
+float g_line_out_pwm = 0.0f;    // 线路跟踪输出 PWM
+float g_angle_out_pwm = 0.0f;   // 角度控制输出 PWM
+int16_t g_left_target_pwm = 0;  // 左轮目标 PWM
+int16_t g_right_target_pwm = 0; // 右轮目标 PWM
+
+static int16_t g_last_out_left = 0;  // 左轮上一周期输出 PWM
+static int16_t g_last_out_right = 0; // 右轮上一周期输出 PWM
+
+/*
+ * 限幅函数
+ */
+static inline float clampf(float v, float mn, float mx)
 {
-    if (v > m)
-        return m;
-    if (v < -m)
-        return -m;
+    if (v < mn)
+        return mn;
+    if (v > mx)
+        return mx;
     return v;
 }
 
-void Control_Outer_10ms(void)
+/* 基础 PWM 加/减速限制 */
+static float ramp_base_pwm(float target_pwm)
 {
+    float diff = target_pwm - g_base_pwm_last;
+    if (diff > 0)
+    {
+        if (diff > g_acc_pwm_step)
+            diff = g_acc_pwm_step;
+    }
+    else
+    {
+        if (diff < -g_dec_pwm_step)
+            diff = -g_dec_pwm_step;
+    }
+    g_base_pwm_last += diff;
+    if (g_base_pwm_last < 0)
+        g_base_pwm_last = 0;
+    if (g_base_pwm_last > BASE_PWM_MAX)
+        g_base_pwm_last = BASE_PWM_MAX;
+    return g_base_pwm_last;
+}
+
+void Control_Init(void)
+{
+    g_mode = CTRL_MODE_TUNE;
+    g_pos_done = 0;
+    g_base_pwm_last = 0;
+}
+
+void Control_SetMode(uint8_t mode)
+{
+    if (mode > 2)
+        mode = 0;
+    g_mode = mode;
+    g_pos_done = 0;
+    g_base_pwm_last = 0;
+    g_base_pwm_ref = 0;
+    PID_Reset();
+    Motor_SetSignedPWM(0, 0);
+}
+
+uint8_t Control_GetMode(void)
+{
+    return g_mode;
+}
+
+void Control_SetCruisePWM(uint16_t pwm)
+{
+    g_cruise_pwm = clampf(pwm, 0, BASE_PWM_MAX);
+}
+
+void Control_SetPositionTargetPulses(int32_t pulses)
+{
+    g_pos_target_pulses = pulses;
+    g_pos_done = 0;
+    g_base_pwm_last = 0;
+    g_base_pwm_ref = 0;
+    PID_Reset(); /* 重置位置/速度环积分 */
+}
+
+void Control_SetPositionTargetMeters(float meters)
+{
+    /* 转换：米 -> 脉冲
+       使用 pose.c 里同样的参数：pulses_per_rev = 11 * 4 * 20.41; wheel_circ = 0.205f;
+    */
+    const float pulses_per_rev = 11.0f * 4.0f * 20.41f;
+    const float wheel_circ = 0.205f;
+    float rev = (meters / wheel_circ);
+    int32_t pulses = (int32_t)(rev * pulses_per_rev + (rev >= 0 ? 0.5f : -0.5f));
+    Control_SetPositionTargetPulses(pulses);
+}
+
+float Control_GetPositionTargetMeters(void)
+{
+    const float pulses_per_rev = 11.0f * 4.0f * 20.41f;
+    const float wheel_circ = 0.205f;
+    float rev = (float)g_pos_target_pulses / pulses_per_rev;
+    return rev * wheel_circ;
+}
+
+int32_t Control_GetPositionTargetPulses(void)
+{
+    return g_pos_target_pulses;
+}
+uint8_t Control_IsPositionDone(void)
+{
+    return g_pos_done;
+}
+void Control_SetAlpha(float alpha_mix)
+{
+    g_alpha = clampf(alpha_mix, 0.0f, 1.0f);
+}
+void Control_LockYawToCurrent(void)
+{
+    IMUState_t imu;
+    IMU_Get(&imu);
+    g_yaw_target = imu.yaw;
+}
+void Control_SetYawTarget(float yaw_deg)
+{
+    g_yaw_target = yaw_deg;
+}
+
+void Control_EnableYawAdapt(uint8_t en)
+{
+    g_yaw_adapt_enable = en ? 1 : 0;
+}
+void Control_SetLine2YawGain(float k_deg_per_step)
+{
+    if (k_deg_per_step < 0)
+        k_deg_per_step = 0;
+    g_line2yaw_k = k_deg_per_step;
+}
+
+void Control_SetPosTolerancePulses(int32_t tol)
+{
+    if (tol < 1)
+        tol = 1;
+    g_pos_tol_pulses = tol;
+}
+
+void Control_SetAccelLimitPWM(uint16_t acc_pwm_step)
+{
+    g_acc_pwm_step = acc_pwm_step;
+}
+
+void Control_SetDiffLimit(uint16_t diff_limit_pwm)
+{
+    g_diff_limit = diff_limit_pwm;
+}
+void Control_SetBrakeDecelPWM(uint16_t dv_max_per_10ms)
+{
+    g_dec_pwm_step = dv_max_per_10ms;
+}
+
+int16_t Control_GetLastOutputLeft(void)
+{
+    return g_last_out_left;
+}
+int16_t Control_GetLastOutputRight(void)
+{
+    return g_last_out_right;
+}
+
+/**
+ * @brief 10ms控制任务, 主要用于外环（位置）、中环（速度、角度）控制
+ */
+void Control_Cascade_Outer_10ms(void)
+{
+    if (g_mode == CTRL_MODE_TUNE)
+    {
+        return; // 仅速度环调参
+    }
+
+    // 外环：位置控制
+    //  动态基础PWM
+    if (g_mode == CTRL_MODE_POS && !g_pos_done)
+    {
+        // 当前平均位置用编码器计数平均值
+        int32_t cntL = Encoder_GetLeftCount();
+        int32_t cntR = Encoder_GetRightCount();
+        int32_t pos_avg = (cntL + cntR) / 2;
+
+        g_pos_err = (float)(g_pos_target_pulses - pos_avg);
+
+        // 位置PID，输出期望占空比
+        float pos_out = PID_Pos_Update((float)g_pos_target_pulses, (float)pos_avg); // 有疑问，目标与反馈的关系
+
+        // 自主减速逻辑：距离越近削减上限
+        float dist_abs = fabsf(g_pos_err); // 位置误差绝对值
+        float dyn_cap = BASE_PWM_MAX;
+        if (dist_abs < BRAKE_DISTANCE_PULSES)
+        {
+            float ratio = dist_abs / (float)BRAKE_DISTANCE_PULSES; // 距离占比例
+            if (ratio < 0.1f)
+            {
+                ratio = 0.1f;
+            }
+            dyn_cap = BASE_PWM_MAX * ratio;
+        }
+
+        // 限制输出
+        float base_target = fabsf(pos_out);
+        if (base_target > dyn_cap) // 限制最大输出
+        {
+            base_target = dyn_cap;
+        }
+        if (base_target < BASE_PWM_MIN_START && dist_abs > g_pos_tol_pulses) // 限制最小输出
+        {
+            base_target = BASE_PWM_MIN_START;
+        }
+        g_base_pwm_ref = ramp_base_pwm(base_target); // 加/减速限制
+
+        // 到点判定
+        if (dist_abs <= g_pos_tol_pulses && g_base_pwm_ref < BASE_PWM_MIN_START * 0.6f)
+        {
+            // 到达目标位置，停止运动
+            g_pos_done = 1;
+            g_base_pwm_ref = 0;
+            g_base_pwm_last = 0;
+        }
+    }
+    // 循迹模式,固定基础PWM
+    else if (g_mode == CTRL_MODE_TRACK)
+    {
+        g_pos_err = 0;
+        g_base_pwm_ref = ramp_base_pwm(g_cruise_pwm);
+    }
+    else
+    {
+        if (g_pos_done)
+        {
+            g_base_pwm_ref = ramp_base_pwm(0);
+        }
+    }
+
+    // 中环：循迹+角度控制
     LineSensor_t ls;
     LineSensor_Get(&ls);
     IMUState_t imu;
     IMU_Get(&imu);
-    g_line_err = ls.line_error;
-    g_yaw_meas = imu.yaw;
-
-    // 位置环（可选）
-    if (g_mode == 2)
-    { // POSITION 模式
-        // 获取里程
-        Odometry_t o;
-        Odometry_Get(&o);
-        float v_base_ref = PID_Pos_Update(g_pos_target, o.s);
-        // 限幅/加速度
-        float dv = v_base_ref - g_last_v_base;
-        float dv_max = g_acc_limit * 0.01f; // 10ms 周期
-        if (dv > dv_max)
-            dv = dv_max;
-        else if (dv < -dv_max)
-            dv = -dv_max;
-        g_last_v_base += dv;
+    // 航向目标自适应（慢漂移）：仅在有线路有效且启用时
+    if ((g_mode == CTRL_MODE_TRACK || g_mode == CTRL_MODE_POS) && g_yaw_adapt_enable && ls.valid)
+    {
+        // yaw_target += (-line_error) * k
+        g_yaw_target += (-ls.line_error) * g_line2yaw_k;
+        // 包络到 -180~180
+        if (g_yaw_target > 180)
+            g_yaw_target -= 360;
+        else if (g_yaw_target < -180)
+            g_yaw_target += 360;
     }
-
-    // 循迹环 (line_error -> 角速度)
-    if (g_mode == 1 || g_mode == 2)
+    if (g_mode == CTRL_MODE_TRACK || g_mode == CTRL_MODE_POS)
     {
         if (ls.valid)
         {
-            g_w_line_out = PID_Line_Update(0, ls.line_error); // 输出可视为 deg/s
+            // 循迹PID, 计算期望差分PWM
+            g_line_out_pwm = PID_Line_Update(0.0f, ls.line_error);
         }
         else
         {
-            g_w_line_out = 0;
+            g_line_out_pwm = 0.0f; // 无效数据时不输出
         }
-        // 角度环
-        g_w_yaw_out = PID_Angle_Update(g_yaw_target, imu.yaw);
+        // 角度PID，计算期望航向PWM
+        g_angle_out_pwm = PID_Angle_Update(g_yaw_target, imu.yaw);
+        // 混合线路与角度输出
+        g_w_mix_pwm = g_alpha * g_line_out_pwm + (1.0f - g_alpha) * g_angle_out_pwm;
+        if (g_w_mix_pwm > g_diff_limit)
+        {
+            g_w_mix_pwm = g_diff_limit; // 限幅
+        }
+        if (g_w_mix_pwm < -g_diff_limit)
+        {
+            g_w_mix_pwm = -g_diff_limit; // 限幅
+        }
     }
     else
     {
-        g_w_line_out = 0;
-        g_w_yaw_out = 0;
+        // 无循迹/角度控制时，输出为0
+        g_line_out_pwm = 0.0f;
+        g_angle_out_pwm = 0.0f;
+        g_w_mix_pwm = 0.0f;
     }
+
+    // 内环：速度控制
+    // 如果位置误差为负（倒退），需要反转左右基础方向
+    int8_t dir = 1;
+    if (g_mode == CTRL_MODE_POS && g_pos_err < 0 && !g_pos_done)
+    {
+        dir = -1;
+    }
+    // 根据方向调整目标值
+    float left_target = (g_base_pwm_ref - g_w_mix_pwm);
+    float right_target = (g_base_pwm_ref + g_w_mix_pwm);
+    // 限制目标值
+    if (left_target < 0)
+    {
+        left_target = 0;
+    }
+    if (right_target < 0)
+    {
+        right_target = 0;
+    }
+    if (left_target > PWM_MAX)
+    {
+        left_target = PWM_MAX;
+    }
+    if (right_target > PWM_MAX)
+    {
+        right_target = PWM_MAX;
+    }
+    // 更新目标PWM
+    g_left_target_pwm = (int16_t)(left_target * dir);
+    g_right_target_pwm = (int16_t)(right_target * dir);
 }
 
-void Control_Speed_5ms(void)
+void Control_Speed_Inner_5ms(void)
 {
-    // 合成角速度
-    float w_ref = g_alpha * g_w_line_out + (1 - g_alpha) * g_w_yaw_out;
-    w_ref = limit(w_ref, g_w_limit);
+    if (g_mode == CTRL_MODE_TUNE)
+    {
+        return; // 调参模式不使用串级生成目标
+    }
 
-    // 基础速度（若无位置环，用固定值）
-    float v_base = (g_mode == 0) ? 0 : ((g_mode == 2) ? g_last_v_base : 0.25f);
+    // 速度反馈转换为等效PWM
+    int32_t dL = Encoder_GetLeftDelta();
+    int32_t dR = Encoder_GetRightDelta();
 
-    // 差速分配 (deg/s -> rad/s)
-    float w_rad = w_ref * (float)M_PI / 180.0f;
-    float vL_ref = v_base - (g_wheelbase / 2.0f) * w_rad;
-    float vR_ref = v_base + (g_wheelbase / 2.0f) * w_rad;
+    float fbL_pwm = (float)dL * g_speed_k;
+    float fbR_pwm = (float)dR * g_speed_k;
 
-    // 获取反馈 (当前还是 rev/s，需要统一换算；这里假设 speed 已换成 m/s，若没有需 * wheel_circ)
-    float fbL = Encoder_GetLeftSpeed(); // TODO: 转 m/s
-    float fbR = Encoder_GetRightSpeed();
+    set_pid_target_left(g_left_target_pwm);
+    set_pid_target_right(g_right_target_pwm);
 
-    // 调用速度环（已有 PID_Ctrl_Update 但我们要分别设置 target= vL_ref/vR_ref）
-    set_pid_target_left((int32_t)(vL_ref * 1000)); // 示例：放大1000
-    set_pid_target_right((int32_t)(vR_ref * 1000));
-    PID_Ctrl_Update(fbL * 1000, fbR * 1000);
+    // 速度PID, 计算期望速度PWM
+    PID_Ctrl_Update(fbL_pwm, fbR_pwm);
 
-    // 输出
-    Motor_SetSignedPWM(pid_get_left_pwm() * ((vL_ref >= 0) ? 1 : -1),
-                       pid_get_right_pwm() * ((vR_ref >= 0) ? 1 : -1));
+    int16_t outL = pid_get_left_signed_pwm();
+    int16_t outR = pid_get_right_signed_pwm();
+
+    // 限制输出
+    if (outL > (int16_t)PWM_MAX)
+        outL = (int16_t)PWM_MAX;
+    if (outL < -(int16_t)PWM_MAX)
+        outL = -(int16_t)PWM_MAX;
+    if (outR > (int16_t)PWM_MAX)
+        outR = (int16_t)PWM_MAX;
+    if (outR < -(int16_t)PWM_MAX)
+        outR = -(int16_t)PWM_MAX;
+
+    g_last_out_left = outL;
+    g_last_out_right = outR;
+
+    Motor_SetSignedPWM(outL, outR);
 }

@@ -5,6 +5,11 @@ static const float pulses_per_rev = 11 * 4 * 20.41f; // 每转脉冲数
 static const float wheel_circ = 0.205f;              // 轮周长
 static const float wheelbase = 0.15f;                // 轮距
 
+/**
+ * @brief 更新里程计
+ * @param dL_pulse 左轮脉冲数
+ * @param dR_pulse 右轮脉冲数
+ */
 void Odometry_Update(int32_t dL_pulse, int32_t dR_pulse)
 {
     float revL = dL_pulse / pulses_per_rev;

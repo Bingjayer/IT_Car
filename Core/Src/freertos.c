@@ -52,14 +52,20 @@
 
 /* Private variables ---------------------------------------------------------*/
 /* USER CODE BEGIN Variables */
+static osThreadId pidTuneTaskHandle;
+static osThreadId outerTaskHandle;
+static osThreadId speedTaskHandle;
+static osThreadId commTaskHandle;
 
 /* USER CODE END Variables */
 osThreadId defaultTaskHandle;
-osThreadId pidTuneTaskHandle;
 
 /* Private function prototypes -----------------------------------------------*/
 /* USER CODE BEGIN FunctionPrototypes */
-void PidTuneTask(void const *argument); // PID调试任务
+static void PidTuneTask(void const *argument); // PID调试任务
+static void OuterTask(void const *argument);
+static void SpeedTask(void const *argument);
+static void CommTask(void const *argument);
 /* USER CODE END FunctionPrototypes */
 
 void StartDefaultTask(void const *argument);
@@ -118,6 +124,17 @@ void MX_FREERTOS_Init(void)
   /* add threads, ... */
   osThreadDef(pidTuneTask, PidTuneTask, osPriorityNormal, 0, 256);
   pidTuneTaskHandle = osThreadCreate(osThread(pidTuneTask), NULL);
+
+  osThreadDef(outerTask, OuterTask, osPriorityAboveNormal, 0, 256);
+  outerTaskHandle = osThreadCreate(osThread(outerTask), NULL);
+
+  osThreadDef(speedTask, SpeedTask, osPriorityHigh, 0, 256);
+  speedTaskHandle = osThreadCreate(osThread(speedTask), NULL);
+
+  // 通信任务，解析协议并周期回传
+  osThreadDef(commTask, CommTask, osPriorityNormal, 0, 256);
+  commTaskHandle = osThreadCreate(osThread(commTask), NULL);
+
   /* USER CODE END RTOS_THREADS */
 }
 
@@ -145,13 +162,19 @@ void StartDefaultTask(void const *argument)
  * @brief PID 调参任务
  * @param argument: Not used
  */
-void PidTuneTask(void const *argument)
+static void PidTuneTask(void const *argument)
 {
   TickType_t last_tick = xTaskGetTickCount();
   uint32_t send_counter = 0;
 
   for (;;)
   {
+
+    if (Control_GetMode() != 0)
+    {
+      vTaskDelayUntil(&last_tick, pdMS_TO_TICKS(10));
+      continue; // 非调参模式时让位
+    }
 
     receiving_process();
 
@@ -165,7 +188,7 @@ void PidTuneTask(void const *argument)
     Motor_SetSignedPWM(pwm_L, pwm_R);
 
     send_counter++;
-    if (send_counter >= 10) // 每10次发送一次数据, 100ms
+    if (send_counter >= 10) // 每100ms发送一次数据
     {
       send_counter = 0;
       // 发送左轮数据到通道1
@@ -187,4 +210,54 @@ void PidTuneTask(void const *argument)
     vTaskDelayUntil(&last_tick, pdMS_TO_TICKS(10));
   }
 }
+static void OuterTask(void const *argument)
+{
+  TickType_t last = xTaskGetTickCount();
+  for (;;)
+  {
+    // 在循迹/位置模式下运行外环；调参模式下不做事
+    if (Control_GetMode() != 0)
+    {
+      Control_Outer_10ms();
+    }
+
+    vTaskDelayUntil(&last, pdMS_TO_TICKS(10));
+  }
+}
+
+static void SpeedTask(void const *argument)
+{
+  TickType_t last = xTaskGetTickCount();
+  for (;;)
+  {
+    if (Control_GetMode() != 0)
+    {
+      Control_Speed_5ms();
+    }
+    vTaskDelayUntil(&last, pdMS_TO_TICKS(5));
+  }
+}
+
+static void CommTask(void const *argument)
+{
+  TickType_t last = xTaskGetTickCount();
+  uint32_t send_cnt = 0;
+  for (;;)
+  {
+    receiving_process();
+
+    if (++send_cnt >= 10)
+    { // 100ms
+      send_cnt = 0;
+      // 回传左右通道
+      float fL = pid_get_left_feedback();
+      set_computer_value(SEND_FACT_CMD, CURVES_CH1, &fL, 1);
+
+      float fR = pid_get_right_feedback();
+      set_computer_value(SEND_FACT_CMD, CURVES_CH2, &fR, 1);
+    }
+    vTaskDelayUntil(&last, pdMS_TO_TICKS(10));
+  }
+}
+
 /* USER CODE END Application */

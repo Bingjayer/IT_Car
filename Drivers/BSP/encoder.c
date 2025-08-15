@@ -51,8 +51,8 @@ void Encoder_Update_10ms(void) // 10ms
     const float pulses_per_rev = 11 * 4 * 20.41; // 编码器线数 * 四倍频 * 减速比
 
     // rev/s （转/秒）
-    speedL = (float)dL * 1000.0f / pulses_per_rev;
-    speedR = (float)dR * 1000.0f / pulses_per_rev;
+    speedL = (float)dL * 100.0f / pulses_per_rev;
+    speedR = (float)dR * 100.0f / pulses_per_rev;
 }
 
 float Encoder_GetLeftSpeed(void)

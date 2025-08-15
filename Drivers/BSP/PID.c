@@ -11,8 +11,31 @@ static PIDController pid_right; // 右轮 PID 控制器
 static PIDController pid_line;  // 线路跟踪 PID 控制器
 static PIDController pid_angle; // 角度控制 PID 控制器
 static PIDController pid_pos;   // 位置控制 PID 控制器
+static inline void PID_Compute_Incremental(PIDController *pid)
+{
+    float e = pid->target - pid->feedback;
+    float de = e - pid->last_error;
+    float dde = e - 2.0f * pid->last_error + pid->last_error2;
 
-static inline void PID_Compute(PIDController *pid)
+    float delta = pid->Kp * de + pid->Ki * e + pid->Kd * dde;
+
+    pid->output_raw += delta; // 增量式计算
+
+    /* 限幅 */
+    if (pid->output_raw > PID_PWM_MAX)
+        pid->output_raw = PID_PWM_MAX;
+    if (pid->output_raw < -PID_PWM_MAX)
+        pid->output_raw = -PID_PWM_MAX;
+
+    /* 方向与 PWM 幅值 */
+    pid->dir = (pid->output_raw > 0) ? 1 : (pid->output_raw < 0 ? -1 : 0);
+    float mag = fabsf(pid->output_raw);
+    pid->pwm = (int16_t)((mag > PID_PWM_MAX ? PID_PWM_MAX : mag) + 0.5f);
+
+    pid->last_error2 = pid->last_error;
+    pid->last_error = e;
+}
+static inline void PID_Compute_Position(PIDController *pid)
 {
     pid->error = pid->target - pid->feedback; // 计算误差
 
@@ -85,8 +108,8 @@ float PID_Angle_Update(float ref, float fdb)
         e -= 360;
     else if (e < -180)
         e += 360;
-    pid_angle.target = 0;
-    pid_angle.feedback = -e;
+    pid_angle.target = e;
+    pid_angle.feedback = 0;
     PID_Compute_Simple(&pid_angle);
     return pid_angle.output_raw;
 }
@@ -128,8 +151,17 @@ void PID_Reset(void)
 {
     pid_left.integral = 0.0f;
     pid_left.last_error = 0.0f;
+    pid_left.last_error2 = 0;
+    pid_left.output_raw = 0;
+
     pid_right.integral = 0.0f;
     pid_right.last_error = 0.0f;
+    pid_right.last_error2 = 0;
+    pid_right.output_raw = 0;
+
+    pid_line.integral = pid_line.last_error = pid_line.last_error2 = 0;
+    pid_angle.integral = pid_angle.last_error = pid_angle.last_error2 = 0;
+    pid_pos.integral = pid_pos.last_error = pid_pos.last_error2 = 0;
 }
 
 void PID_Ctrl_Update(float fb_left, float fb_right)
@@ -137,8 +169,10 @@ void PID_Ctrl_Update(float fb_left, float fb_right)
     pid_left.feedback = fb_left;
     pid_right.feedback = fb_right;
 
-    PID_Compute(&pid_left);
-    PID_Compute(&pid_right);
+    // PID_Compute_Position(&pid_left);
+    // PID_Compute_Position(&pid_right);
+    PID_Compute_Incremental(&pid_left);
+    PID_Compute_Incremental(&pid_right);
 }
 
 void set_p_i_d_left(float p, float i, float d)
@@ -203,4 +237,17 @@ int16_t pid_get_left_signed_pwm(void)
 int16_t pid_get_right_signed_pwm(void)
 {
     return (int16_t)pid_right.output_raw;
+}
+
+void set_speed_pid_left(float kp, float ki, float kd)
+{
+    pid_left.Kp = kp;
+    pid_left.Ki = ki;
+    pid_left.Kd = kd;
+}
+void set_speed_pid_right(float kp, float ki, float kd)
+{
+    pid_right.Kp = kp;
+    pid_right.Ki = ki;
+    pid_right.Kd = kd;
 }
