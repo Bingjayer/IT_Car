@@ -34,5 +34,6 @@ void Control_SetDiffLimit(uint16_t diff_limit_pwm);
 void Control_SetBrakeDecelPWM(uint16_t dv_max_per_10ms);
 int16_t Control_GetLastOutputLeft(void);
 int16_t Control_GetLastOutputRight(void);
+float Control_GetDistanceMeters(void);
 
 #endif

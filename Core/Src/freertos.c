@@ -32,6 +32,8 @@
 #include "protocol.h"
 #include "oled.h"
 #include "stdio.h"
+#include "imu_jy61p.h"
+#include "line_sensor.h"
 
 /* USER CODE END Includes */
 
@@ -43,6 +45,22 @@
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
 
+// 任务堆栈与优先级
+#define STACK_DEFAULT 128
+#define STACK_COMM 256
+#define STACK_TUNE 256
+#define STACK_OUTER 256
+#define STACK_SPEED 256
+#define STACK_OLED 256
+#define STACK_MODE 128
+
+#define PRIO_DEFAULT osPriorityNormal
+#define PRIO_COMM osPriorityNormal
+#define PRIO_TUNE osPriorityNormal
+#define PRIO_OUTER osPriorityAboveNormal
+#define PRIO_SPEED osPriorityHigh
+#define PRIO_OLED osPriorityBelowNormal
+#define PRIO_MODE osPriorityLow
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -56,6 +74,8 @@ static osThreadId pidTuneTaskHandle;
 static osThreadId outerTaskHandle;
 static osThreadId speedTaskHandle;
 static osThreadId commTaskHandle;
+static osThreadId oledTaskHandle;
+static osThreadId modeTaskHandle;
 
 /* USER CODE END Variables */
 osThreadId defaultTaskHandle;
@@ -63,17 +83,19 @@ osThreadId defaultTaskHandle;
 /* Private function prototypes -----------------------------------------------*/
 /* USER CODE BEGIN FunctionPrototypes */
 static void PidTuneTask(void const *argument); // PID调试任务
-static void OuterTask(void const *argument);
-static void SpeedTask(void const *argument);
-static void CommTask(void const *argument);
+static void OuterTask(void const *argument);   // 外+中环控制任务
+static void SpeedTask(void const *argument);   // 速度环控制任务
+static void CommTask(void const *argument);    // 通信任务
+static void OledTask(void const *argument);    // OLED显示任务
+static void ModeTask(void const *argument);    // 模式选择任务
 /* USER CODE END FunctionPrototypes */
 
-void StartDefaultTask(void const *argument);
+void StartDefaultTask(void const * argument);
 
 void MX_FREERTOS_Init(void); /* (MISRA C 2004 rule 8.1) */
 
 /* GetIdleTaskMemory prototype (linked to static allocation support) */
-void vApplicationGetIdleTaskMemory(StaticTask_t **ppxIdleTaskTCBBuffer, StackType_t **ppxIdleTaskStackBuffer, uint32_t *pulIdleTaskStackSize);
+void vApplicationGetIdleTaskMemory( StaticTask_t **ppxIdleTaskTCBBuffer, StackType_t **ppxIdleTaskStackBuffer, uint32_t *pulIdleTaskStackSize );
 
 /* USER CODE BEGIN GET_IDLE_TASK_MEMORY */
 static StaticTask_t xIdleTaskTCBBuffer;
@@ -89,12 +111,11 @@ void vApplicationGetIdleTaskMemory(StaticTask_t **ppxIdleTaskTCBBuffer, StackTyp
 /* USER CODE END GET_IDLE_TASK_MEMORY */
 
 /**
- * @brief  FreeRTOS initialization
- * @param  None
- * @retval None
- */
-void MX_FREERTOS_Init(void)
-{
+  * @brief  FreeRTOS initialization
+  * @param  None
+  * @retval None
+  */
+void MX_FREERTOS_Init(void) {
   /* USER CODE BEGIN Init */
 
   /* USER CODE END Init */
@@ -122,20 +143,33 @@ void MX_FREERTOS_Init(void)
 
   /* USER CODE BEGIN RTOS_THREADS */
   /* add threads, ... */
-  osThreadDef(pidTuneTask, PidTuneTask, osPriorityNormal, 0, 256);
-  pidTuneTaskHandle = osThreadCreate(osThread(pidTuneTask), NULL);
 
-  osThreadDef(outerTask, OuterTask, osPriorityAboveNormal, 0, 256);
-  outerTaskHandle = osThreadCreate(osThread(outerTask), NULL);
+  // PID 调参任务（仅模式0活动）
+  // osThreadDef(pidTuneTask, PidTuneTask, PRIO_TUNE, 0, STACK_TUNE);
+  // pidTuneTaskHandle = osThreadCreate(osThread(pidTuneTask), NULL);
 
-  osThreadDef(speedTask, SpeedTask, osPriorityHigh, 0, 256);
-  speedTaskHandle = osThreadCreate(osThread(speedTask), NULL);
+  // 串级外环（10ms）
+  // osThreadDef(outerTask, OuterTask, PRIO_OUTER, 0, STACK_OUTER);
+  // outerTaskHandle = osThreadCreate(osThread(outerTask), NULL);
 
-  // 通信任务，解析协议并周期回传
-  osThreadDef(commTask, CommTask, osPriorityNormal, 0, 256);
-  commTaskHandle = osThreadCreate(osThread(commTask), NULL);
+  // 串级内环（5ms）
+  // osThreadDef(speedTask, SpeedTask, PRIO_SPEED, 0, STACK_SPEED);
+  // speedTaskHandle = osThreadCreate(osThread(speedTask), NULL);
+
+  // 通信任务，解析接收协议，周期回传数据
+  // osThreadDef(commTask, CommTask, PRIO_COMM, 0, STACK_COMM);
+  // commTaskHandle = osThreadCreate(osThread(commTask), NULL);
+
+  // OLED 显示任务（状态/调试）
+  osThreadDef(oledTask, OledTask, PRIO_OLED, 0, STACK_OLED);
+  oledTaskHandle = osThreadCreate(osThread(oledTask), NULL);
+
+  // 模式监管任务（挂起/恢复其他任务）
+  // osThreadDef(modeTask, ModeTask, PRIO_MODE, 0, STACK_MODE);
+  // modeTaskHandle = osThreadCreate(osThread(modeTask), NULL);
 
   /* USER CODE END RTOS_THREADS */
+
 }
 
 /* USER CODE BEGIN Header_StartDefaultTask */
@@ -145,13 +179,13 @@ void MX_FREERTOS_Init(void)
  * @retval None
  */
 /* USER CODE END Header_StartDefaultTask */
-void StartDefaultTask(void const *argument)
+void StartDefaultTask(void const * argument)
 {
   /* USER CODE BEGIN StartDefaultTask */
   /* Infinite loop */
   for (;;)
   {
-    osDelay(1);
+    osDelay(1000);
   }
   /* USER CODE END StartDefaultTask */
 }
@@ -170,25 +204,18 @@ static void PidTuneTask(void const *argument)
   for (;;)
   {
 
-    if (Control_GetMode() != 0)
-    {
-      vTaskDelayUntil(&last_tick, pdMS_TO_TICKS(10));
-      continue; // 非调参模式时让位
-    }
-
+    // 解析协议
     receiving_process();
 
     float feedback_L = (float)Encoder_GetLeftDelta();
     float feedback_R = (float)Encoder_GetRightDelta();
-
     PID_Ctrl_Update(feedback_L, feedback_R);
 
     int16_t pwm_L = pid_get_left_signed_pwm();
     int16_t pwm_R = pid_get_right_signed_pwm();
     Motor_SetSignedPWM(pwm_L, pwm_R);
 
-    send_counter++;
-    if (send_counter >= 10) // 每100ms发送一次数据
+    if (++send_counter >= 1) // 每10ms发送一次数据
     {
       send_counter = 0;
       // 发送左轮数据到通道1
@@ -198,12 +225,6 @@ static void PidTuneTask(void const *argument)
       // 发送右轮数据到通道2
       int32_t data_R = (int32_t)feedback_R;
       set_computer_value(SEND_FACT_CMD, CURVES_CH2, &data_R, 1);
-
-      char line[20];
-      snprintf(line, sizeof(line), "L_PWM:%d", pwm_L);
-      OLED_ShowString(0, 0, line, 16, 0);
-      snprintf(line, sizeof(line), "R_PWM:%d", pwm_R);
-      OLED_ShowString(0, 2, line, 16, 0);
     }
 
     // 固定周期10ms
@@ -215,12 +236,7 @@ static void OuterTask(void const *argument)
   TickType_t last = xTaskGetTickCount();
   for (;;)
   {
-    // 在循迹/位置模式下运行外环；调参模式下不做事
-    if (Control_GetMode() != 0)
-    {
-      Control_Outer_10ms();
-    }
-
+    Control_Cascade_Outer_10ms();
     vTaskDelayUntil(&last, pdMS_TO_TICKS(10));
   }
 }
@@ -230,10 +246,7 @@ static void SpeedTask(void const *argument)
   TickType_t last = xTaskGetTickCount();
   for (;;)
   {
-    if (Control_GetMode() != 0)
-    {
-      Control_Speed_5ms();
-    }
+    Control_Speed_Inner_5ms();
     vTaskDelayUntil(&last, pdMS_TO_TICKS(5));
   }
 }
@@ -244,19 +257,93 @@ static void CommTask(void const *argument)
   uint32_t send_cnt = 0;
   for (;;)
   {
-    receiving_process();
-
-    if (++send_cnt >= 10)
-    { // 100ms
+    if (++send_cnt >= 1)
+    { // 10ms
       send_cnt = 0;
-      // 回传左右通道
-      float fL = pid_get_left_feedback();
-      set_computer_value(SEND_FACT_CMD, CURVES_CH1, &fL, 1);
 
-      float fR = pid_get_right_feedback();
-      set_computer_value(SEND_FACT_CMD, CURVES_CH2, &fR, 1);
+      if (Control_GetMode() != CTRL_MODE_TUNE)
+      {
+        // 串级模式：发送左右目标与反馈(PWM值)
+        int16_t tgtL = Control_GetLastOutputLeft();
+        int16_t tgtR = Control_GetLastOutputRight();
+        set_computer_value(SEND_TARGET_CMD, CURVES_CH1, &tgtL, 1);
+        set_computer_value(SEND_TARGET_CMD, CURVES_CH2, &tgtR, 1);
+
+        float fbL = pid_get_left_feedback();
+        float fbR = pid_get_right_feedback();
+        set_computer_value(SEND_FACT_CMD, CURVES_CH1, &fbL, 1);
+        set_computer_value(SEND_FACT_CMD, CURVES_CH2, &fbR, 1);
+      }
     }
     vTaskDelayUntil(&last, pdMS_TO_TICKS(10));
+  }
+}
+
+static void OledTask(void const *argument)
+{
+  TickType_t last = xTaskGetTickCount();
+  char line[16];
+  for (;;)
+  {
+    uint8_t mode = Control_GetMode();
+    int16_t outL = Control_GetLastOutputLeft();
+    int16_t outR = Control_GetLastOutputRight();
+    float dist = Control_GetDistanceMeters();
+    IMUState_t imu;
+    IMU_Get(&imu);
+    LineSensor_t ls;
+    LineSensor_Get(&ls);
+
+    snprintf(line, sizeof(line), "M:%u D:%.2f ", mode, dist);
+    OLED_ShowString(0, 0, line, 16, 0);
+    snprintf(line, sizeof(line), "L:%4d R:%4d ", outL, outR);
+    OLED_ShowString(0, 2, line, 16, 0);
+
+    if (mode == CTRL_MODE_TUNE)
+    {
+      OLED_ShowString(0, 4, "TUNE SPD  ", 16, 0); // 调参模式
+    }
+    else if (mode == CTRL_MODE_TRACK)
+    {
+      OLED_ShowString(0, 4, "TRACKING  ", 16, 0); // 循迹模式
+    }
+    else
+    {
+      OLED_ShowString(0, 4, Control_IsPositionDone() ? "POS DONE  " : "POS RUN  ", 16, 0); // 位置+循迹模式
+    }
+
+    snprintf(line, sizeof(line), "Y:%.1f P:%.1f ", imu.yaw, imu.pitch);
+    OLED_ShowString(0, 6, line, 12, 0);
+    snprintf(line, sizeof(line), "R:%.1f E:%.1f", imu.roll, ls.line_error);
+    OLED_ShowString(0, 7, line, 12, 0);
+    vTaskDelayUntil(&last, pdMS_TO_TICKS(50));
+  }
+}
+
+static void ModeTask(void const *argument)
+{
+  uint8_t lastMode = 0xFF;
+  TickType_t last = xTaskGetTickCount(); // 记录上次任务运行时间
+  for (;;)
+  {
+    uint8_t m = Control_GetMode();
+    if (m != lastMode)
+    {
+      if (m == CTRL_MODE_TUNE)
+      {
+        vTaskResume(pidTuneTaskHandle); // 恢复调参任务
+        vTaskSuspend(outerTaskHandle);  // 挂起外环任务
+        vTaskSuspend(speedTaskHandle);  // 挂起速度任务
+      }
+      else
+      {
+        vTaskResume(outerTaskHandle);    // 恢复外环任务
+        vTaskResume(speedTaskHandle);    // 恢复速度任务
+        vTaskSuspend(pidTuneTaskHandle); // 挂起调参任务
+      }
+      lastMode = m;
+    }
+    vTaskDelay(pdMS_TO_TICKS(100));
   }
 }
 

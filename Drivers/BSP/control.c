@@ -3,7 +3,6 @@
 #include "line_sensor.h"
 #include "imu_jy61p.h"
 #include "motor.h"
-#include "pose.h"
 #include "control.h"
 #include <math.h>
 
@@ -16,7 +15,7 @@
 #define DEC_PWM_STEP_DEFAULT 60.0f    /* 每 10ms 基础 PWM 最大减少量（制动） */
 #define CRUISE_PWM_DEFAULT 300.0f     /* 循迹模式巡航基础 PWM */
 #define POS_TOLERANCE_PULSES 50       /* 位置完成：剩余脉冲阈值 */
-#define SPEED_PULSE_FULL_EST 40.0f    /* 满 PWM (~BASE_PWM_MAX) 时 每10ms 平均脉冲数(需实测) */
+#define SPEED_PULSE_FULL_EST 62.0f    /* 满 PWM (~BASE_PWM_MAX) 时 每10ms 平均脉冲数(需实测) */
 #define BRAKE_DISTANCE_PULSES 800     /* 进入减速区域的“估计制动距离”脉冲（粗略） */
 
 static uint8_t g_mode = CTRL_MODE_TUNE; // 运行模式
@@ -35,7 +34,9 @@ uint8_t g_pos_done = 0;                                 // 位置完成标志
 static float g_speed_k = (BASE_PWM_MAX / SPEED_PULSE_FULL_EST);
 
 static float g_yaw_target = 0.0f; // 目标航向（角度）
-static uint8_t g_yaw_adapt_enable = 0;
+
+static uint8_t g_yaw_adapt_enable = 1; // 自适应航向使能
+
 static float g_line2yaw_k = 0.3f; // 每 10ms： yaw += -line_error * k (度)
 
 static float g_base_pwm_last = 0.0f; // 上一周期基础 PWM
@@ -50,6 +51,8 @@ int16_t g_right_target_pwm = 0; // 右轮目标 PWM
 
 static int16_t g_last_out_left = 0;  // 左轮上一周期输出 PWM
 static int16_t g_last_out_right = 0; // 右轮上一周期输出 PWM
+
+static uint8_t line_lost_cnt = 0; // 线路丢失计数
 
 /*
  * 限幅函数
@@ -100,8 +103,20 @@ void Control_SetMode(uint8_t mode)
     g_pos_done = 0;
     g_base_pwm_last = 0;
     g_base_pwm_ref = 0;
+    g_w_mix_pwm = 0;
+    g_angle_out_pwm = 0;
+    g_line_out_pwm = 0;
+    g_yaw_target = 0;
+
     PID_Reset();
     Motor_SetSignedPWM(0, 0);
+    Encoder_Reset();
+    if (g_mode == CTRL_MODE_TRACK || g_mode == CTRL_MODE_POS)
+    {
+        Control_LockYawToCurrent();
+        g_pos_target_pulses = 0;     // 清除位置目标
+        PID_SetPwmParams(g_speed_k); // 转换PID参数
+    }
 }
 
 uint8_t Control_GetMode(void)
@@ -263,6 +278,7 @@ void Control_Cascade_Outer_10ms(void)
             g_pos_done = 1;
             g_base_pwm_ref = 0;
             g_base_pwm_last = 0;
+            Control_LockYawToCurrent();
         }
     }
     // 循迹模式,固定基础PWM
@@ -284,6 +300,25 @@ void Control_Cascade_Outer_10ms(void)
     LineSensor_Get(&ls);
     IMUState_t imu;
     IMU_Get(&imu);
+
+    if (ls.valid)
+    {
+        line_lost_cnt = 0;
+    }
+    else if (g_mode != CTRL_MODE_TUNE)
+    {
+        if (line_lost_cnt < 255)
+            line_lost_cnt++;
+        if (line_lost_cnt == 10)
+        { // 约 10*10ms = 100ms
+            Control_LockYawToCurrent();
+            Control_EnableYawAdapt(0); // 暂停自适应
+        }
+    }
+    // 在重新有效时重新开启
+    if (ls.valid && line_lost_cnt == 0 && !g_yaw_adapt_enable)
+        Control_EnableYawAdapt(1);
+
     // 航向目标自适应（慢漂移）：仅在有线路有效且启用时
     if ((g_mode == CTRL_MODE_TRACK || g_mode == CTRL_MODE_POS) && g_yaw_adapt_enable && ls.valid)
     {
@@ -396,4 +431,14 @@ void Control_Speed_Inner_5ms(void)
     g_last_out_right = outR;
 
     Motor_SetSignedPWM(outL, outR);
+}
+float Control_GetDistanceMeters(void)
+{
+    const float pulses_per_rev = 11.0f * 4.0f * 20.41f;
+    const float wheel_circ = 0.205f; // m
+    int32_t cntL = Encoder_GetLeftCount();
+    int32_t cntR = Encoder_GetRightCount();
+    int32_t pos_avg = (-cntL + cntR) / 2;
+    float rev = pos_avg / pulses_per_rev;
+    return rev * wheel_circ;
 }

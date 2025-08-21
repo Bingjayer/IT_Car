@@ -35,6 +35,10 @@
     "control.h": "c",
     "imu_jy61p.h": "c",
     "line_sensor.h": "c",
-    "pose.h": "c"
+    "pose.h": "c",
+    "ctype.h": "c",
+    "cmsis_os.h": "c",
+    "dma.h": "c",
+    "string.h": "c"
   }
 }

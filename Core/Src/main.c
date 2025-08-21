@@ -58,6 +58,8 @@
 
 /* USER CODE BEGIN PV */
 uint8_t encoder_ct = 0;
+uint8_t g_imu_rx;
+uint8_t g_bt_rx;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -115,13 +117,17 @@ int main(void)
   Encoder_Init();
   LineSensor_Init();
   PID_Init();
-  Start_UART_IT();
   protocol_init();
+  Control_Init();
+  Control_SetMode(CTRL_MODE_TUNE); // 初始调参模式
   OLED_Init();
   OLED_Clear(); // 清屏
-  HAL_Delay(200);
-  IMU_ZeroYaw(); // 软件归零陀螺仪偏航角
-  Control_SetYawTarget(0.0f);
+  HAL_UART_Receive_IT(&huart1, &g_bt_rx, 1);
+  HAL_UART_Receive_IT(&huart2, &g_imu_rx, 1);
+  HAL_Delay(300);             // 等待 IMU 至少输出几帧 0x53
+  IMU_ZeroYaw();              // 软件归零陀螺仪偏航角
+  Control_LockYawToCurrent(); // 锁定当前偏航角
+
   /* USER CODE END 2 */
 
   /* Call init function for freertos objects (in cmsis_os2.c) */

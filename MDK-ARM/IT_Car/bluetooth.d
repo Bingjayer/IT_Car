@@ -38,3 +38,8 @@ it_car\bluetooth.o: ../Drivers/STM32F4xx_HAL_Driver/Inc/stm32f4xx_hal_tim.h
 it_car\bluetooth.o: ../Drivers/STM32F4xx_HAL_Driver/Inc/stm32f4xx_hal_tim_ex.h
 it_car\bluetooth.o: ../Drivers/STM32F4xx_HAL_Driver/Inc/stm32f4xx_hal_uart.h
 it_car\bluetooth.o: ../Core/Inc/usart.h
+it_car\bluetooth.o: ..\Drivers\BSP\control.h
+it_car\bluetooth.o: F:\Keil 5\Keil uvision 5 MDK\ARM\ARMCC\Bin\..\include\string.h
+it_car\bluetooth.o: F:\Keil 5\Keil uvision 5 MDK\ARM\ARMCC\Bin\..\include\stdlib.h
+it_car\bluetooth.o: F:\Keil 5\Keil uvision 5 MDK\ARM\ARMCC\Bin\..\include\ctype.h
+it_car\bluetooth.o: F:\Keil 5\Keil uvision 5 MDK\ARM\ARMCC\Bin\..\include\stdio.h

@@ -23,6 +23,8 @@ typedef struct
 void PID_Init(void);
 void PID_Ctrl_Update(float fb_left, float fb_right);
 void PID_Reset(void);
+void PID_SetPwmParams(float g_speed_k);
+
 float PID_Pos_Update(float ref, float fdb);
 float PID_Angle_Update(float ref, float fdb);
 float PID_Line_Update(float ref, float fdb);

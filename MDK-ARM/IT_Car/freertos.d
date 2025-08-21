@@ -58,3 +58,5 @@ it_car\freertos.o: ../Drivers/BSP/protocol.h
 it_car\freertos.o: ../Core/Inc/usart.h
 it_car\freertos.o: ../Drivers/BSP/oled.h
 it_car\freertos.o: F:\Keil 5\Keil uvision 5 MDK\ARM\ARMCC\Bin\..\include\stdio.h
+it_car\freertos.o: ../Drivers/BSP/imu_jy61p.h
+it_car\freertos.o: ../Drivers/BSP/line_sensor.h

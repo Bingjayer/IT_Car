@@ -6,6 +6,21 @@ static float speedL, speedR;
 static int32_t totalL, totalR;
 static int32_t DL, DR;
 
+static KF_t kfL = {0, 50.0f, 3.0f, 30.0f}; // 初始 P 大一些，Q/R 可调
+static KF_t kfR = {0, 50.0f, 3.0f, 30.0f};
+
+static inline float KF_Update(KF_t *k, float z)
+{
+    // 预测
+    k->P += k->Q;
+    // 增益
+    float K = k->P / (k->P + k->R);
+    // 更新
+    k->v += K * (z - k->v);
+    k->P = (1.0f - K) * k->P;
+    return k->v;
+}
+
 void Encoder_Init(void)
 {
     HAL_TIM_Encoder_Start(&htim3, TIM_CHANNEL_ALL);
@@ -16,6 +31,29 @@ void Encoder_Init(void)
 
     totalL = 0;
     totalR = 0;
+
+    kfL.v = 0;
+    kfL.P = 50.0f;
+    kfR.v = 0;
+    kfR.P = 50.0f;
+}
+
+void Encoder_Reset(void)
+{
+
+    TIM3->CNT = 0;
+    TIM4->CNT = 0;
+
+    lastL = 0;
+    lastR = 0;
+
+    totalL = 0;
+    totalR = 0;
+
+    kfL.v = 0;
+    kfL.P = 50.0f;
+    kfR.v = 0;
+    kfR.P = 50.0f;
 }
 
 void Encoder_Update_10ms(void) // 10ms
@@ -40,19 +78,23 @@ void Encoder_Update_10ms(void) // 10ms
     if (dR < -32768)
         dR += 65536;
 
-    DL = dL;
-    DR = dR;
+    // 滤波后的脉冲增量
+    float dL_f = KF_Update(&kfL, (float)dL);
+    float dR_f = KF_Update(&kfR, (float)dR);
 
-    totalL += dL;
-    totalR += dR;
+    DL = dL_f;
+    DR = dR_f;
+
+    totalL += dL_f;
+    totalR += dR_f;
 
     // 转速换算（编码器总脉冲/轮一周）
     // 需要根据你的减速比 G 与编码器线数 N： pulses_per_rev = N * 4 * G
     const float pulses_per_rev = 11 * 4 * 20.41; // 编码器线数 * 四倍频 * 减速比
 
     // rev/s （转/秒）
-    speedL = (float)dL * 100.0f / pulses_per_rev;
-    speedR = (float)dR * 100.0f / pulses_per_rev;
+    speedL = (float)dL_f * 100.0f / pulses_per_rev;
+    speedR = (float)dR_f * 100.0f / pulses_per_rev;
 }
 
 float Encoder_GetLeftSpeed(void)

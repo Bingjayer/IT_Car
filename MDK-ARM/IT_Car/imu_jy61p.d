@@ -38,3 +38,4 @@ it_car\imu_jy61p.o: ../Drivers/STM32F4xx_HAL_Driver/Inc/stm32f4xx_hal_tim.h
 it_car\imu_jy61p.o: ../Drivers/STM32F4xx_HAL_Driver/Inc/stm32f4xx_hal_tim_ex.h
 it_car\imu_jy61p.o: ../Drivers/STM32F4xx_HAL_Driver/Inc/stm32f4xx_hal_uart.h
 it_car\imu_jy61p.o: ../Core/Inc/usart.h
+it_car\imu_jy61p.o: F:\Keil 5\Keil uvision 5 MDK\ARM\ARMCC\Bin\..\include\string.h

@@ -41,6 +41,5 @@ it_car\control.o: ..\Drivers\BSP\encoder.h
 it_car\control.o: ..\Drivers\BSP\line_sensor.h
 it_car\control.o: ..\Drivers\BSP\imu_jy61p.h
 it_car\control.o: ..\Drivers\BSP\motor.h
-it_car\control.o: ..\Drivers\BSP\pose.h
 it_car\control.o: ..\Drivers\BSP\control.h
 it_car\control.o: F:\Keil 5\Keil uvision 5 MDK\ARM\ARMCC\Bin\..\include\math.h

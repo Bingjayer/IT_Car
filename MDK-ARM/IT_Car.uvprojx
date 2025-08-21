@@ -671,11 +671,6 @@
               <FileType>1</FileType>
               <FilePath>..\Drivers\BSP\control.c</FilePath>
             </File>
-            <File>
-              <FileName>pose.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>..\Drivers\BSP\pose.c</FilePath>
-            </File>
           </Files>
         </Group>
       </Groups>
