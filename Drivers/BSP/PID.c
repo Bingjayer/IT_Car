@@ -141,13 +141,13 @@ void PID_SetPwmParams(float g_speed_k)
 void PID_Init(void)
 {
     pid_left.Kp = 4.0f;
-    pid_left.Ki = 10.0f;
+    pid_left.Ki = 2.0f;
     pid_left.Kd = 0.5f;
     pid_right = pid_left;
     pid_left.integral_limit = PID_INTEGRAL_LIMIT;
     pid_right.integral_limit = PID_INTEGRAL_LIMIT;
 
-    pid_line.Kp = 40;
+    pid_line.Kp = 2;
     pid_line.Ki = 0;
     pid_line.Kd = 2;
     pid_line.integral_limit = 0;
@@ -157,7 +157,7 @@ void PID_Init(void)
     pid_angle.Kd = 0.1f;
     pid_angle.integral_limit = 50;
 
-    pid_pos.Kp = 1.2f;
+    pid_pos.Kp = 0.7f;
     pid_pos.Ki = 0.05f;
     pid_pos.Kd = 0;
     pid_pos.integral_limit = 200;
@@ -176,11 +176,11 @@ void PID_Reset(void)
     pid_right.output_raw = 0;
 
     pid_left.Kp = 4.0f;
-    pid_left.Ki = 10.0f;
+    pid_left.Ki = 2.0f;
     pid_left.Kd = 0.5f;
 
     pid_right.Kp = 4.0f;
-    pid_right.Ki = 10.0f;
+    pid_right.Ki = 2.0f;
     pid_right.Kd = 0.5f;
 
     pid_line.integral = 0;
@@ -264,6 +264,7 @@ int16_t pid_get_right_pwm(void)
 int16_t pid_get_left_signed_pwm(void)
 {
     // 假设 pid_left.output_raw 保存带符号输出 (-1000~1000)
+
     return (int16_t)pid_left.output_raw;
 }
 int16_t pid_get_right_signed_pwm(void)

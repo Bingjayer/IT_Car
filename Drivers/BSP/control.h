@@ -8,15 +8,15 @@
 #define CTRL_MODE_TRACK 1 /* 循迹：固定基础前进 PWM + 线路/角度差分 + 速度环 */
 #define CTRL_MODE_POS 2   /* 位置 + 循迹 + 速度环 (位置环在 PWM 域输出基础 PWM) */
 
+#define PWM_MAX 1000.0f
+
 void Control_Cascade_Outer_10ms(void);
-void Control_Speed_Inner_5ms(void);
+void Control_Speed_Inner_10ms(void);
 
 // 0=调参模式 1=循迹模式(外/内环生效) 2=位置模式(可选)
 void Control_SetMode(uint8_t mode);
 uint8_t Control_GetMode(void);
 void Control_Init(void);
-void Control_SetMode(uint8_t mode);
-uint8_t Control_GetMode(void);
 void Control_SetCruisePWM(uint16_t pwm);
 void Control_SetPositionTargetPulses(int32_t pulses);
 void Control_SetPositionTargetMeters(float meters);

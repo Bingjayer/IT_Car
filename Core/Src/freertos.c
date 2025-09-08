@@ -59,8 +59,8 @@
 #define PRIO_TUNE osPriorityNormal
 #define PRIO_OUTER osPriorityAboveNormal
 #define PRIO_SPEED osPriorityHigh
-#define PRIO_OLED osPriorityBelowNormal
-#define PRIO_MODE osPriorityLow
+#define PRIO_OLED osPriorityNormal
+#define PRIO_MODE osPriorityNormal
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -145,28 +145,28 @@ void MX_FREERTOS_Init(void) {
   /* add threads, ... */
 
   // PID 调参任务（仅模式0活动）
-  // osThreadDef(pidTuneTask, PidTuneTask, PRIO_TUNE, 0, STACK_TUNE);
-  // pidTuneTaskHandle = osThreadCreate(osThread(pidTuneTask), NULL);
+  osThreadDef(pidTuneTask, PidTuneTask, PRIO_TUNE, 0, STACK_TUNE);
+  pidTuneTaskHandle = osThreadCreate(osThread(pidTuneTask), NULL);
 
   // 串级外环（10ms）
-  // osThreadDef(outerTask, OuterTask, PRIO_OUTER, 0, STACK_OUTER);
-  // outerTaskHandle = osThreadCreate(osThread(outerTask), NULL);
+  osThreadDef(outerTask, OuterTask, PRIO_OUTER, 0, STACK_OUTER);
+  outerTaskHandle = osThreadCreate(osThread(outerTask), NULL);
 
   // 串级内环（5ms）
-  // osThreadDef(speedTask, SpeedTask, PRIO_SPEED, 0, STACK_SPEED);
-  // speedTaskHandle = osThreadCreate(osThread(speedTask), NULL);
+  osThreadDef(speedTask, SpeedTask, PRIO_SPEED, 0, STACK_SPEED);
+  speedTaskHandle = osThreadCreate(osThread(speedTask), NULL);
 
   // 通信任务，解析接收协议，周期回传数据
-  // osThreadDef(commTask, CommTask, PRIO_COMM, 0, STACK_COMM);
-  // commTaskHandle = osThreadCreate(osThread(commTask), NULL);
+  osThreadDef(commTask, CommTask, PRIO_COMM, 0, STACK_COMM);
+  commTaskHandle = osThreadCreate(osThread(commTask), NULL);
 
   // OLED 显示任务（状态/调试）
   osThreadDef(oledTask, OledTask, PRIO_OLED, 0, STACK_OLED);
   oledTaskHandle = osThreadCreate(osThread(oledTask), NULL);
 
   // 模式监管任务（挂起/恢复其他任务）
-  // osThreadDef(modeTask, ModeTask, PRIO_MODE, 0, STACK_MODE);
-  // modeTaskHandle = osThreadCreate(osThread(modeTask), NULL);
+  osThreadDef(modeTask, ModeTask, PRIO_MODE, 0, STACK_MODE);
+  modeTaskHandle = osThreadCreate(osThread(modeTask), NULL);
 
   /* USER CODE END RTOS_THREADS */
 
@@ -246,8 +246,8 @@ static void SpeedTask(void const *argument)
   TickType_t last = xTaskGetTickCount();
   for (;;)
   {
-    Control_Speed_Inner_5ms();
-    vTaskDelayUntil(&last, pdMS_TO_TICKS(5));
+    Control_Speed_Inner_10ms();
+    vTaskDelayUntil(&last, pdMS_TO_TICKS(10));
   }
 }
 
@@ -263,14 +263,17 @@ static void CommTask(void const *argument)
 
       if (Control_GetMode() != CTRL_MODE_TUNE)
       {
+        // 解析协议
+        receiving_process();
+
         // 串级模式：发送左右目标与反馈(PWM值)
-        int16_t tgtL = Control_GetLastOutputLeft();
-        int16_t tgtR = Control_GetLastOutputRight();
+        int32_t tgtL = (int32_t)Control_GetLastOutputLeft();
+        int32_t tgtR = (int32_t)Control_GetLastOutputRight();
         set_computer_value(SEND_TARGET_CMD, CURVES_CH1, &tgtL, 1);
         set_computer_value(SEND_TARGET_CMD, CURVES_CH2, &tgtR, 1);
 
-        float fbL = pid_get_left_feedback();
-        float fbR = pid_get_right_feedback();
+        int32_t fbL = (int32_t)pid_get_left_feedback();
+        int32_t fbR = (int32_t)pid_get_right_feedback();
         set_computer_value(SEND_FACT_CMD, CURVES_CH1, &fbL, 1);
         set_computer_value(SEND_FACT_CMD, CURVES_CH2, &fbR, 1);
       }
@@ -286,9 +289,19 @@ static void OledTask(void const *argument)
   for (;;)
   {
     uint8_t mode = Control_GetMode();
-    int16_t outL = Control_GetLastOutputLeft();
-    int16_t outR = Control_GetLastOutputRight();
+    int16_t outL = pid_get_left_signed_pwm();
+    int16_t outR = pid_get_right_signed_pwm();
     float dist = Control_GetDistanceMeters();
+    // 限制输出
+    if (outL > (int16_t)PWM_MAX)
+      outL = (int16_t)PWM_MAX;
+    if (outL < -(int16_t)PWM_MAX)
+      outL = -(int16_t)PWM_MAX;
+    if (outR > (int16_t)PWM_MAX)
+      outR = (int16_t)PWM_MAX;
+    if (outR < -(int16_t)PWM_MAX)
+      outR = -(int16_t)PWM_MAX;
+
     IMUState_t imu;
     IMU_Get(&imu);
     LineSensor_t ls;

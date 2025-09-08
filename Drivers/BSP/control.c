@@ -6,14 +6,15 @@
 #include "control.h"
 #include <math.h>
 
-#define PWM_MAX 1000.0f
+// 模式1、2振荡严重，模式2似乎到达目标距离不会停止，而是持续振荡，OLED显示任务可能会因为模式1、2卡死，甚至通讯任务也失效
+
 #define BASE_PWM_MAX 900.0f           /* 位置/巡航基础 PWM 上限（留余量给差分） */
 #define BASE_PWM_MIN_START 120.0f     /* 起步最小基础 PWM（克服静摩擦） */
-#define DIFF_PWM_LIMIT_DEFAULT 400.0f /* 线路/角度差分 PWM 限幅 */
+#define DIFF_PWM_LIMIT_DEFAULT 200.0f /* 线路/角度差分 PWM 限幅 */
 #define ALPHA_DEFAULT 0.6f            /* 线路:角度 融合权重 */
 #define ACC_PWM_STEP_DEFAULT 40.0f    /* 每 10ms 基础 PWM 最大增加量 */
 #define DEC_PWM_STEP_DEFAULT 60.0f    /* 每 10ms 基础 PWM 最大减少量（制动） */
-#define CRUISE_PWM_DEFAULT 300.0f     /* 循迹模式巡航基础 PWM */
+#define CRUISE_PWM_DEFAULT 100.0f     /* 循迹模式巡航基础 PWM */
 #define POS_TOLERANCE_PULSES 50       /* 位置完成：剩余脉冲阈值 */
 #define SPEED_PULSE_FULL_EST 62.0f    /* 满 PWM (~BASE_PWM_MAX) 时 每10ms 平均脉冲数(需实测) */
 #define BRAKE_DISTANCE_PULSES 800     /* 进入减速区域的“估计制动距离”脉冲（粗略） */
@@ -35,9 +36,9 @@ static float g_speed_k = (BASE_PWM_MAX / SPEED_PULSE_FULL_EST);
 
 static float g_yaw_target = 0.0f; // 目标航向（角度）
 
-static uint8_t g_yaw_adapt_enable = 1; // 自适应航向使能
+static uint8_t g_yaw_adapt_enable = 0; // 自适应航向使能
 
-static float g_line2yaw_k = 0.3f; // 每 10ms： yaw += -line_error * k (度)
+static float g_line2yaw_k = 0.05f; // 每 10ms： yaw += -line_error * k (度)
 
 static float g_base_pwm_last = 0.0f; // 上一周期基础 PWM
 
@@ -70,21 +71,19 @@ static inline float clampf(float v, float mn, float mx)
 static float ramp_base_pwm(float target_pwm)
 {
     float diff = target_pwm - g_base_pwm_last;
-    if (diff > 0)
-    {
-        if (diff > g_acc_pwm_step)
-            diff = g_acc_pwm_step;
-    }
-    else
-    {
-        if (diff < -g_dec_pwm_step)
-            diff = -g_dec_pwm_step;
-    }
+
+    if (diff > g_acc_pwm_step)
+        diff = g_acc_pwm_step;
+
+    if (diff < -g_dec_pwm_step)
+        diff = -g_dec_pwm_step;
+
     g_base_pwm_last += diff;
-    if (g_base_pwm_last < 0)
-        g_base_pwm_last = 0;
+
     if (g_base_pwm_last > BASE_PWM_MAX)
         g_base_pwm_last = BASE_PWM_MAX;
+    if (g_base_pwm_last < -BASE_PWM_MAX)
+        g_base_pwm_last = -BASE_PWM_MAX;
     return g_base_pwm_last;
 }
 
@@ -109,6 +108,9 @@ void Control_SetMode(uint8_t mode)
     g_yaw_target = 0;
 
     PID_Reset();
+    g_left_target_pwm = 0;
+    g_right_target_pwm = 0;
+    g_last_out_left = g_last_out_right = 0;
     Motor_SetSignedPWM(0, 0);
     Encoder_Reset();
     if (g_mode == CTRL_MODE_TRACK || g_mode == CTRL_MODE_POS)
@@ -260,24 +262,31 @@ void Control_Cascade_Outer_10ms(void)
         }
 
         // 限制输出
-        float base_target = fabsf(pos_out);
+        float base_target = pos_out;
         if (base_target > dyn_cap) // 限制最大输出
         {
             base_target = dyn_cap;
         }
-        if (base_target < BASE_PWM_MIN_START && dist_abs > g_pos_tol_pulses) // 限制最小输出
+        if (base_target < -dyn_cap) // 限制最小输出
         {
-            base_target = BASE_PWM_MIN_START;
+            base_target = -dyn_cap;
+        }
+        // 起步死区：若还没到容差且base_target小于起步门限,推到门限
+        if (dist_abs > g_pos_tol_pulses && fabsf(base_target) < BASE_PWM_MIN_START)
+        {
+            base_target = (base_target >= 0 ? 1.f : -1.f) * BASE_PWM_MIN_START;
         }
         g_base_pwm_ref = ramp_base_pwm(base_target); // 加/减速限制
 
         // 到点判定
-        if (dist_abs <= g_pos_tol_pulses && g_base_pwm_ref < BASE_PWM_MIN_START * 0.6f)
+        if (dist_abs <= g_pos_tol_pulses && fabsf(g_base_pwm_ref) < BASE_PWM_MIN_START)
         {
             // 到达目标位置，停止运动
             g_pos_done = 1;
             g_base_pwm_ref = 0;
             g_base_pwm_last = 0;
+            PID_Reset();                 // 清积分
+            PID_SetPwmParams(g_speed_k); // 转换PID参数
             Control_LockYawToCurrent();
         }
     }
@@ -363,38 +372,33 @@ void Control_Cascade_Outer_10ms(void)
     }
 
     // 内环：速度控制
-    // 如果位置误差为负（倒退），需要反转左右基础方向
-    int8_t dir = 1;
-    if (g_mode == CTRL_MODE_POS && g_pos_err < 0 && !g_pos_done)
-    {
-        dir = -1;
-    }
+
     // 根据方向调整目标值
     float left_target = (g_base_pwm_ref - g_w_mix_pwm);
     float right_target = (g_base_pwm_ref + g_w_mix_pwm);
     // 限制目标值
-    if (left_target < 0)
-    {
-        left_target = 0;
-    }
-    if (right_target < 0)
-    {
-        right_target = 0;
-    }
     if (left_target > PWM_MAX)
     {
         left_target = PWM_MAX;
+    }
+    if (left_target < -PWM_MAX)
+    {
+        left_target = -PWM_MAX;
     }
     if (right_target > PWM_MAX)
     {
         right_target = PWM_MAX;
     }
+    if (right_target < -PWM_MAX)
+    {
+        right_target = -PWM_MAX;
+    }
     // 更新目标PWM
-    g_left_target_pwm = (int16_t)(left_target * dir);
-    g_right_target_pwm = (int16_t)(right_target * dir);
+    g_left_target_pwm = (int16_t)(left_target);
+    g_right_target_pwm = (int16_t)(right_target);
 }
 
-void Control_Speed_Inner_5ms(void)
+void Control_Speed_Inner_10ms(void)
 {
     if (g_mode == CTRL_MODE_TUNE)
     {

@@ -20,7 +20,7 @@ static void bt_parse(char *cmd)
         char *p = cmd + 4;
         while (*p == ' ')
             p++;
-        if (*p)
+        if (*p <= '2' && *p >= '0')
         {
             int m = atoi(p);
             Control_SetMode((uint8_t)m);
