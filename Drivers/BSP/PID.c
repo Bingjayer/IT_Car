@@ -147,19 +147,19 @@ void PID_Init(void)
     pid_left.integral_limit = PID_INTEGRAL_LIMIT;
     pid_right.integral_limit = PID_INTEGRAL_LIMIT;
 
-    pid_line.Kp = 2;
-    pid_line.Ki = 0;
-    pid_line.Kd = 2;
+    pid_line.Kp = 2.0f;
+    pid_line.Ki = 0.0f;
+    pid_line.Kd = 0.2f;
     pid_line.integral_limit = 0;
 
-    pid_angle.Kp = 3;
-    pid_angle.Ki = 0;
+    pid_angle.Kp = 3.0f;
+    pid_angle.Ki = 0.0f;
     pid_angle.Kd = 0.1f;
     pid_angle.integral_limit = 50;
 
     pid_pos.Kp = 0.7f;
     pid_pos.Ki = 0.05f;
-    pid_pos.Kd = 0;
+    pid_pos.Kd = 0.0f;
     pid_pos.integral_limit = 200;
 }
 

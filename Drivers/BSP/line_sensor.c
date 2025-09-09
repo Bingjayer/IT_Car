@@ -29,6 +29,7 @@ void LineSensor_Update(void)
     if (sum == 0)
     {
         ls.valid = 0;
+        ls.line_error = 0.0f; // 无线时误差为0
     }
     else
     {

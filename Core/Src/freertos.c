@@ -58,7 +58,7 @@
 #define PRIO_COMM osPriorityNormal
 #define PRIO_TUNE osPriorityNormal
 #define PRIO_OUTER osPriorityAboveNormal
-#define PRIO_SPEED osPriorityHigh
+#define PRIO_SPEED osPriorityAboveNormal
 #define PRIO_OLED osPriorityNormal
 #define PRIO_MODE osPriorityNormal
 /* USER CODE END PD */
@@ -90,12 +90,12 @@ static void OledTask(void const *argument);    // OLED显示任务
 static void ModeTask(void const *argument);    // 模式选择任务
 /* USER CODE END FunctionPrototypes */
 
-void StartDefaultTask(void const * argument);
+void StartDefaultTask(void const *argument);
 
 void MX_FREERTOS_Init(void); /* (MISRA C 2004 rule 8.1) */
 
 /* GetIdleTaskMemory prototype (linked to static allocation support) */
-void vApplicationGetIdleTaskMemory( StaticTask_t **ppxIdleTaskTCBBuffer, StackType_t **ppxIdleTaskStackBuffer, uint32_t *pulIdleTaskStackSize );
+void vApplicationGetIdleTaskMemory(StaticTask_t **ppxIdleTaskTCBBuffer, StackType_t **ppxIdleTaskStackBuffer, uint32_t *pulIdleTaskStackSize);
 
 /* USER CODE BEGIN GET_IDLE_TASK_MEMORY */
 static StaticTask_t xIdleTaskTCBBuffer;
@@ -111,11 +111,12 @@ void vApplicationGetIdleTaskMemory(StaticTask_t **ppxIdleTaskTCBBuffer, StackTyp
 /* USER CODE END GET_IDLE_TASK_MEMORY */
 
 /**
-  * @brief  FreeRTOS initialization
-  * @param  None
-  * @retval None
-  */
-void MX_FREERTOS_Init(void) {
+ * @brief  FreeRTOS initialization
+ * @param  None
+ * @retval None
+ */
+void MX_FREERTOS_Init(void)
+{
   /* USER CODE BEGIN Init */
 
   /* USER CODE END Init */
@@ -169,7 +170,6 @@ void MX_FREERTOS_Init(void) {
   modeTaskHandle = osThreadCreate(osThread(modeTask), NULL);
 
   /* USER CODE END RTOS_THREADS */
-
 }
 
 /* USER CODE BEGIN Header_StartDefaultTask */
@@ -179,7 +179,7 @@ void MX_FREERTOS_Init(void) {
  * @retval None
  */
 /* USER CODE END Header_StartDefaultTask */
-void StartDefaultTask(void const * argument)
+void StartDefaultTask(void const *argument)
 {
   /* USER CODE BEGIN StartDefaultTask */
   /* Infinite loop */
@@ -344,15 +344,15 @@ static void ModeTask(void const *argument)
     {
       if (m == CTRL_MODE_TUNE)
       {
-        vTaskResume(pidTuneTaskHandle); // 恢复调参任务
         vTaskSuspend(outerTaskHandle);  // 挂起外环任务
         vTaskSuspend(speedTaskHandle);  // 挂起速度任务
+        vTaskResume(pidTuneTaskHandle); // 恢复调参任务
       }
       else
       {
+        vTaskSuspend(pidTuneTaskHandle); // 挂起调参任务
         vTaskResume(outerTaskHandle);    // 恢复外环任务
         vTaskResume(speedTaskHandle);    // 恢复速度任务
-        vTaskSuspend(pidTuneTaskHandle); // 挂起调参任务
       }
       lastMode = m;
     }
