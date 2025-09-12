@@ -6,7 +6,7 @@
 #include "control.h"
 #include <math.h>
 
-// 模式1、2振荡严重，模式2似乎到达目标距离不会停止，而是持续振荡，OLED显示任务可能会因为模式1、2卡死，甚至通讯任务也失效
+//
 
 #define BASE_PWM_MAX 900.0f           /* 位置/巡航基础 PWM 上限（留余量给差分） */
 #define BASE_PWM_MIN_START 120.0f     /* 起步最小基础 PWM（克服静摩擦） */
@@ -19,10 +19,11 @@
 #define SPEED_PULSE_FULL_EST 60.0f    /* 90% PWM (~BASE_PWM_MAX) 时 每10ms 平均脉冲数(需实测) */
 #define BRAKE_DISTANCE_PULSES 800     /* 进入减速区域的“估计制动距离”脉冲（粗略） */
 
-#define LINE_TUNE_GAIN 5.0f      // 循迹误差放大系数
-#define LINE_ERR_SLOW_START 1.0f // 开始降速阈值
-#define LINE_ERR_SLOW_FULL 3.0f  // 误差最大时低速
-#define CRUISE_MIN_PWM 60.0f     // 降速下限
+#define LINE_TUNE_GAIN 10.0f         // 循迹误差放大系数
+#define LINE_ERR_SLOW_START 0.5f     // 直线微调起始误差（降低阈值）
+#define LINE_ERR_SLOW_FULL 1.0f      // 直线微调最大误差（降低阈值）
+#define LINE_ERR_TURN_THRESHOLD 1.5f // 转弯阈值：误差大于此值时保持全速
+#define CRUISE_MIN_PWM 60.0f         // 降速下限
 
 static uint8_t g_mode = CTRL_MODE_TUNE; // 运行模式
 
@@ -33,7 +34,11 @@ static float g_dec_pwm_step = DEC_PWM_STEP_DEFAULT;     // 每 10ms 基础 PWM �
 static float g_cruise_pwm = CRUISE_PWM_DEFAULT;         // 循迹模式巡航基础 PWM
 static int32_t g_pos_target_pulses = 0;                 // 位置目标脉冲数
 static int32_t g_pos_tol_pulses = POS_TOLERANCE_PULSES; // 位置完成：剩余脉冲阈值
-uint8_t g_pos_done = 0;                                 // 位置完成标志
+
+static float g_left_target_pulses = 0.0f;
+static float g_right_target_pulses = 0.0f;
+
+uint8_t g_pos_done = 0; // 位置完成标志
 
 /* 速度反馈 -> “等效 PWM” 映射因子：
    speed_feedback_pwm = pulses_10ms * (BASE_PWM_MAX / SPEED_PULSE_FULL_EST) */
@@ -104,6 +109,8 @@ void Control_SetMode(uint8_t mode)
 {
     if (mode > 2)
         mode = 0;
+
+    Motor_SetSignedPWM(0, 0);
     g_mode = mode;
     g_pos_done = 0;
     g_base_pwm_last = 0;
@@ -113,17 +120,21 @@ void Control_SetMode(uint8_t mode)
     g_line_out_pwm = 0;
     // g_yaw_target = 0;
 
-    PID_Reset();
-    g_left_target_pwm = 0;
-    g_right_target_pwm = 0;
+    // g_left_target_pwm = 0;
+    // g_right_target_pwm = 0;
+    g_left_target_pulses = 0;
+    g_right_target_pulses = 0;
     g_last_out_left = g_last_out_right = 0;
-    Motor_SetSignedPWM(0, 0);
+    g_pos_err = 0.0f;
+
+    PID_Reset();
     Encoder_Reset();
+
     if (g_mode == CTRL_MODE_TRACK || g_mode == CTRL_MODE_POS)
     {
         // Control_LockYawToCurrent();
-        g_pos_target_pulses = 0;     // 清除位置目标
-        PID_SetPwmParams(g_speed_k); // 转换PID参数
+        g_pos_target_pulses = 0; // 清除位置目标
+        // PID_SetPwmParams(g_speed_k); // 转换PID参数
     }
 }
 
@@ -246,12 +257,12 @@ void Control_Cascade_Outer_10ms(void)
         // 当前平均位置用编码器计数平均值
         int32_t cntL = Encoder_GetLeftCount();
         int32_t cntR = Encoder_GetRightCount();
-        int32_t pos_avg = (cntL + cntR) / 2;
+        int32_t pos_avg = (-cntL + cntR) / 2;
 
         g_pos_err = (float)(g_pos_target_pulses - pos_avg);
 
         // 位置PID，输出期望占空比
-        float pos_out = PID_Pos_Update((float)g_pos_target_pulses, (float)pos_avg); // 有疑问，目标与反馈的关系
+        float pos_out = PID_Pos_Update((float)g_pos_target_pulses, (float)pos_avg);
 
         // 自主减速逻辑：距离越近削减上限
         float dist_abs = fabsf(g_pos_err); // 位置误差绝对值
@@ -290,8 +301,8 @@ void Control_Cascade_Outer_10ms(void)
             g_pos_done = 1;
             g_base_pwm_ref = 0;
             g_base_pwm_last = 0;
-            PID_Reset();                 // 清积分
-            PID_SetPwmParams(g_speed_k); // 转换PID参数
+            PID_Reset(); // 清积分
+            // PID_SetPwmParams(g_speed_k); // 转换PID参数
             // Control_LockYawToCurrent();
         }
     }
@@ -299,13 +310,13 @@ void Control_Cascade_Outer_10ms(void)
     else if (g_mode == CTRL_MODE_TRACK)
     {
         g_pos_err = 0;
-        g_base_pwm_ref = ramp_base_pwm(g_cruise_pwm);
+        g_base_pwm_ref = g_cruise_pwm;
     }
     else
     {
-        if (g_pos_done)
+        if (g_pos_done && g_mode == CTRL_MODE_POS)
         {
-            g_base_pwm_ref = ramp_base_pwm(0);
+            g_base_pwm_ref = 0;
         }
     }
 
@@ -344,7 +355,7 @@ void Control_Cascade_Outer_10ms(void)
             else if (g_yaw_target < -180)
                 g_yaw_target += 360;
         } */
-    if (g_mode == CTRL_MODE_TRACK || g_mode == CTRL_MODE_POS)
+    if (g_mode == CTRL_MODE_TRACK || g_mode == CTRL_MODE_POS && !g_pos_done)
     {
         if (ls.valid)
         {
@@ -352,22 +363,46 @@ void Control_Cascade_Outer_10ms(void)
             g_line_out_pwm = PID_Line_Update(0.0f, (ls.line_error * (float)LINE_TUNE_GAIN));
             line_lost_cnt = 0;
 
-            // 巡航动态降速
-            float k = 1.0f;
-            if (fabsf(ls.line_error) >= LINE_ERR_SLOW_FULL)
-                k = 0.0f;
-            else if (fabsf(ls.line_error) >= LINE_ERR_SLOW_START)
-                k = (LINE_ERR_SLOW_FULL - fabsf(ls.line_error)) / (LINE_ERR_SLOW_FULL - LINE_ERR_SLOW_START);
-            float dyn = g_cruise_pwm * (0.6f + k * 0.4f); // 降速到60%~100%
-            if (dyn < CRUISE_MIN_PWM)
+            /*             // 巡航动态降速
+                        float k = 1.0f;
+                        if (fabsf(ls.line_error) >= LINE_ERR_SLOW_FULL)
+                            k = 0.0f;
+                        else if (fabsf(ls.line_error) >= LINE_ERR_SLOW_START)
+                            k = (LINE_ERR_SLOW_FULL - fabsf(ls.line_error)) / (LINE_ERR_SLOW_FULL - LINE_ERR_SLOW_START);
+                        float dyn = g_base_pwm_ref * (0.6f + k * 0.4f); // 降速到60%~100%
+                        if (dyn < CRUISE_MIN_PWM)
+                        {
+                            dyn = CRUISE_MIN_PWM;
+                        }
+                        g_base_pwm_ref = dyn; */
+            float err_abs = fabsf(ls.line_error);
+            if (err_abs >= LINE_ERR_TURN_THRESHOLD)
             {
-                dyn = CRUISE_MIN_PWM;
+                g_base_pwm_ref = g_cruise_pwm; // 大于转弯阈值时全速
             }
-            g_base_pwm_ref = ramp_base_pwm(dyn);
+            else
+            {
+                float k = 1.0f;
+                if (err_abs >= LINE_ERR_SLOW_FULL)
+                {
+                    k = 0.6f;
+                }
+                else if (err_abs >= LINE_ERR_SLOW_START)
+                {
+                    k = 0.6f + (1.0f - 0.6f) * (LINE_ERR_SLOW_FULL - err_abs) / (LINE_ERR_SLOW_FULL - LINE_ERR_SLOW_START);
+                }
+                float dyn = g_base_pwm_ref * k; // 降速到60%~100%
+                if (dyn < CRUISE_MIN_PWM)
+                {
+                    dyn = CRUISE_MIN_PWM;
+                }
+                g_base_pwm_ref = dyn;
+            }
         }
         else
         {
-            g_line_out_pwm = 0.0f; // 无效数据时不输出
+            g_line_out_pwm = 0.0f;                // 无效数据时不输出
+            g_base_pwm_ref = ramp_base_pwm(0.0f); // 渐进减速到0
         }
         /*  // 角度PID，计算期望航向PWM
             g_angle_out_pwm = PID_Angle_Update(g_yaw_target, imu.yaw);
@@ -398,28 +433,33 @@ void Control_Cascade_Outer_10ms(void)
     // 内环：速度控制
 
     // 根据方向调整目标值
-    float left_target = (-g_base_pwm_ref + g_w_mix_pwm); // 左轮反转
-    float right_target = (g_base_pwm_ref + g_w_mix_pwm); // 右轮正转
+    float left_target_pwm = (-g_base_pwm_ref + g_w_mix_pwm); // 左轮反转
+    float right_target_pwm = (g_base_pwm_ref + g_w_mix_pwm); // 右轮正转
     // 限制目标值
-    if (left_target > PWM_MAX)
+    if (left_target_pwm > PWM_MAX)
     {
-        left_target = PWM_MAX;
+        left_target_pwm = PWM_MAX;
     }
-    if (left_target < -PWM_MAX)
+    if (left_target_pwm < -PWM_MAX)
     {
-        left_target = -PWM_MAX;
+        left_target_pwm = -PWM_MAX;
     }
-    if (right_target > PWM_MAX)
+    if (right_target_pwm > PWM_MAX)
     {
-        right_target = PWM_MAX;
+        right_target_pwm = PWM_MAX;
     }
-    if (right_target < -PWM_MAX)
+    if (right_target_pwm < -PWM_MAX)
     {
-        right_target = -PWM_MAX;
+        right_target_pwm = -PWM_MAX;
     }
+
     // 更新目标PWM
-    g_left_target_pwm = (int16_t)(left_target);
-    g_right_target_pwm = (int16_t)(right_target);
+    // g_left_target_pwm = (int16_t)(left_target);
+    // g_right_target_pwm = (int16_t)(right_target);
+
+    // 转换为目标脉冲增量（10ms）
+    g_left_target_pulses = left_target_pwm / g_speed_k;
+    g_right_target_pulses = right_target_pwm / g_speed_k;
 }
 
 void Control_Speed_Inner_10ms(void)
@@ -430,17 +470,17 @@ void Control_Speed_Inner_10ms(void)
     }
 
     // 速度反馈转换为等效PWM
-    int32_t dL = Encoder_GetLeftDelta();
-    int32_t dR = Encoder_GetRightDelta();
+    int32_t dbL = Encoder_GetLeftDelta();
+    int32_t dbR = Encoder_GetRightDelta();
 
-    float fbL_pwm = (float)dL * g_speed_k;
-    float fbR_pwm = (float)dR * g_speed_k;
+    // float fbL_pwm = (float)dL * g_speed_k;
+    // float fbR_pwm = (float)dR * g_speed_k;
 
-    set_pid_target_left(g_left_target_pwm);
-    set_pid_target_right(g_right_target_pwm);
+    set_pid_target_left((int32_t)g_left_target_pulses);
+    set_pid_target_right((int32_t)g_right_target_pulses);
 
     // 速度PID, 计算期望速度PWM
-    PID_Ctrl_Update(fbL_pwm, fbR_pwm);
+    PID_Ctrl_Update(dbL, dbR);
 
     int16_t outL = pid_get_left_signed_pwm();
     int16_t outR = pid_get_right_signed_pwm();
@@ -460,10 +500,15 @@ void Control_Speed_Inner_10ms(void)
 
     Motor_SetSignedPWM(outL, outR);
 }
+
+/**
+ * @function: 获取当前已行驶距离（米）
+ * @return: 行驶距离（米）
+ */
 float Control_GetDistanceMeters(void)
 {
-    const float pulses_per_rev = 11.0f * 4.0f * 20.41f;
-    const float wheel_circ = 0.205f; // m
+    const float pulses_per_rev = 11.0f * 4.0f * 20.41f; // 车轮转一圈，编码器捕获的脉冲数（线数11，四倍频,霍尔编码器减速比：20.41）
+    const float wheel_circ = 0.205f;                    // 车轮周长（m）
     int32_t cntL = Encoder_GetLeftCount();
     int32_t cntR = Encoder_GetRightCount();
     int32_t pos_avg = (-cntL + cntR) / 2;

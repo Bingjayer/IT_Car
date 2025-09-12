@@ -12,13 +12,24 @@ static PIDController pid_line;  // 线路跟踪 PID 控制器
 static PIDController pid_angle; // 角度控制 PID 控制器
 static PIDController pid_pos;   // 位置控制 PID 控制器
 
+/**
+ * @brief 计算增量式 PID 控制器输出
+ * @param pid PID 控制器结构体指针
+ */
 static inline void PID_Compute_Incremental(PIDController *pid)
 {
-    float e = pid->target - pid->feedback;
-    float de = e - pid->last_error;
-    float dde = e - 2.0f * pid->last_error + pid->last_error2;
+    pid->error = pid->target - pid->feedback;
 
-    float delta = pid->Kp * de + pid->Ki * e + pid->Kd * dde;
+    // 死区
+    if (fabsf(pid->error) < PID_DEADBAND)
+    {
+        pid->error = 0;
+    }
+
+    float de = pid->error - pid->last_error;
+    float dde = pid->error - 2.0f * pid->last_error + pid->last_error2;
+
+    float delta = pid->Kp * de + pid->Ki * pid->error + pid->Kd * dde;
 
     pid->output_raw += delta; // 增量式计算
 
@@ -28,14 +39,14 @@ static inline void PID_Compute_Incremental(PIDController *pid)
     if (pid->output_raw < -PID_PWM_MAX)
         pid->output_raw = -PID_PWM_MAX;
 
-    /* 方向与 PWM 幅值 */
-    pid->dir = (pid->output_raw > 0) ? 1 : (pid->output_raw < 0 ? -1 : 0);
-    float mag = fabsf(pid->output_raw);
-    pid->pwm = (int16_t)((mag > PID_PWM_MAX ? PID_PWM_MAX : mag) + 0.5f);
-
     pid->last_error2 = pid->last_error;
-    pid->last_error = e;
+    pid->last_error = pid->error;
 }
+
+/**
+ * @brief 计算位置式 PID 控制器输出
+ * @param pid PID 控制器结构体指针
+ */
 static inline void PID_Compute_Position(PIDController *pid)
 {
     pid->error = pid->target - pid->feedback; // 计算误差
@@ -54,32 +65,22 @@ static inline void PID_Compute_Position(PIDController *pid)
         pid->integral = -pid->integral_limit;
 
     float derivative = pid->error - pid->last_error;
-    pid->last_error = pid->error;
 
     pid->output_raw = pid->Kp * pid->error + pid->Ki * pid->integral + pid->Kd * derivative;
 
-    if (pid->output_raw > 0)
-    {
-        pid->dir = 1;
-    }
-    else if (pid->output_raw < 0)
-    {
-        pid->dir = -1;
-    }
-    else
-    {
-        pid->dir = 0;
-    }
+    /* 限幅 */
+    if (pid->output_raw > PID_PWM_MAX)
+        pid->output_raw = PID_PWM_MAX;
+    if (pid->output_raw < -PID_PWM_MAX)
+        pid->output_raw = -PID_PWM_MAX;
 
-    float mag = fabsf(pid->output_raw);
-    if (mag > PID_PWM_MAX)
-    {
-        mag = PID_PWM_MAX;
-    }
-
-    pid->pwm = (int16_t)(mag + 0.5f);
+    pid->last_error = pid->error;
 }
 
+/**
+ * @brief 计算简单位置式 PID 控制器输出(角度、循迹环使用)
+ * @param pid PID 控制器结构体指针
+ */
 static inline void PID_Compute_Simple(PIDController *pid)
 {
     pid->error = pid->target - pid->feedback;
@@ -89,10 +90,16 @@ static inline void PID_Compute_Simple(PIDController *pid)
     else if (pid->integral < -pid->integral_limit)
         pid->integral = -pid->integral_limit;
     float der = pid->error - pid->last_error;
-    pid->last_error = pid->error;
     pid->output_raw = pid->Kp * pid->error + pid->Ki * pid->integral + pid->Kd * der;
+    pid->last_error = pid->error;
 }
 
+/**
+ * @brief 线路 PID 更新
+ * @param ref 目标线路误差
+ * @param fdb 当前反馈线路误差
+ * @return PID 输出PWM值
+ */
 float PID_Line_Update(float ref, float fdb)
 {
     pid_line.target = ref;
@@ -101,6 +108,12 @@ float PID_Line_Update(float ref, float fdb)
     return pid_line.output_raw;
 }
 
+/**
+ * @brief 角度 PID 更新
+ * @param ref 目标角度
+ * @param fdb 当前反馈角度
+ * @return PID 输出PWM值
+ */
 float PID_Angle_Update(float ref, float fdb)
 {
     // 角度控制，假设 ref 是目标角度，fdb 是当前角度
@@ -115,6 +128,12 @@ float PID_Angle_Update(float ref, float fdb)
     return pid_angle.output_raw;
 }
 
+/**
+ * @brief 位置 PID 更新
+ * @param ref 目标位置
+ * @param fdb 当前反馈位置
+ * @return PID 输出PWM值
+ */
 float PID_Pos_Update(float ref, float fdb)
 {
     pid_pos.target = ref;
@@ -123,7 +142,7 @@ float PID_Pos_Update(float ref, float fdb)
     return pid_pos.output_raw;
 }
 
-// 如果原来在“脉冲域”调到一组参数 Kp_pulse, Ki_pulse, Kd_pulse，要迁移到“PWM 等效域”使用同样动态，需：
+/* // 如果原来在“脉冲域”调到一组参数 Kp_pulse, Ki_pulse, Kd_pulse，要迁移到“PWM 等效域”使用同样动态，需：
 // Kp_pwm = Kp_pulse / g_speed_k
 // Ki_pwm = Ki_pulse / g_speed_k
 // Kd_pwm = Kd_pulse / g_speed_k
@@ -136,8 +155,12 @@ void PID_SetPwmParams(float g_speed_k)
     pid_right.Kp = pid_right.Kp / g_speed_k;
     pid_right.Ki = pid_right.Ki / g_speed_k;
     pid_right.Kd = pid_right.Kd / g_speed_k;
-}
+} */
 
+/**
+ * @brief 初始化 PID 控制器参数
+ * @param None
+ */
 void PID_Init(void)
 {
     pid_left.Kp = 4.0f;
@@ -163,25 +186,27 @@ void PID_Init(void)
     pid_pos.integral_limit = 200;
 }
 
+/**
+ * @brief 重置 PID 控制器状态
+ * @param None
+ */
 void PID_Reset(void)
 {
     pid_left.integral = 0.0f;
+    pid_left.error = 0.0f;
     pid_left.last_error = 0.0f;
     pid_left.last_error2 = 0;
     pid_left.output_raw = 0;
+    pid_left.target = 0;
+    pid_left.feedback = 0;
 
     pid_right.integral = 0.0f;
+    pid_right.error = 0.0f;
     pid_right.last_error = 0.0f;
     pid_right.last_error2 = 0;
     pid_right.output_raw = 0;
-
-    pid_left.Kp = 4.0f;
-    pid_left.Ki = 2.0f;
-    pid_left.Kd = 0.5f;
-
-    pid_right.Kp = 4.0f;
-    pid_right.Ki = 2.0f;
-    pid_right.Kd = 0.5f;
+    pid_right.target = 0;
+    pid_right.feedback = 0;
 
     pid_line.integral = 0;
     pid_line.last_error = 0;
@@ -196,6 +221,11 @@ void PID_Reset(void)
     pid_pos.last_error2 = 0;
 }
 
+/**
+ * @brief 更新 PID 控制器的目标和反馈值，并计算输出
+ * @param fb_left 左轮反馈值
+ * @param fb_right 右轮反馈值
+ */
 void PID_Ctrl_Update(float fb_left, float fb_right)
 {
     pid_left.feedback = fb_left;
@@ -207,6 +237,12 @@ void PID_Ctrl_Update(float fb_left, float fb_right)
     PID_Compute_Incremental(&pid_right);
 }
 
+/**
+ * @brief 设置左轮 PID 参数
+ * @param p 比例系数
+ * @param i 积分系数
+ * @param d 微分系数
+ */
 void set_p_i_d_left(float p, float i, float d)
 {
     pid_left.Kp = p;
@@ -214,6 +250,12 @@ void set_p_i_d_left(float p, float i, float d)
     pid_left.Kd = d;
 }
 
+/**
+ * @brief 设置右轮 PID 参数
+ * @param p 比例系数
+ * @param i 积分系数
+ * @param d 微分系数
+ */
 void set_p_i_d_right(float p, float i, float d)
 {
     pid_right.Kp = p;
@@ -221,66 +263,74 @@ void set_p_i_d_right(float p, float i, float d)
     pid_right.Kd = d;
 }
 
+/**
+ * @brief 设置左轮 PID 目标
+ * @param target 目标值
+ */
 void set_pid_target_left(int32_t target)
 {
     pid_left.target = (float)target;
 }
 
+/**
+ * @brief 设置右轮 PID 目标
+ * @param target 目标值
+ */
 void set_pid_target_right(int32_t target)
 {
     pid_right.target = (float)target;
 }
 
+/**
+ * @brief 获取左轮 PID 目标
+ * @return 左轮 PID 目标值
+ */
 float pid_get_left_target(void)
 {
     return pid_left.target;
 }
 
+/**
+ * @brief 获取左轮 PID 反馈
+ * @return 左轮 PID 反馈值
+ */
 float pid_get_left_feedback(void)
 {
     return pid_left.feedback;
 }
 
-int16_t pid_get_left_pwm(void)
-{
-    return pid_left.pwm;
-}
-
+/**
+ * @brief 获取右轮 PID 目标
+ * @return 右轮 PID 目标值
+ */
 float pid_get_right_target(void)
 {
     return pid_right.target;
 }
 
+/**
+ * @brief 获取右轮 PID 反馈
+ * @return 右轮 PID 反馈值
+ */
 float pid_get_right_feedback(void)
 {
     return pid_right.feedback;
 }
 
-int16_t pid_get_right_pwm(void)
-{
-    return pid_right.pwm;
-}
-
+/**
+ * @brief 获取左轮 PID 输出PWM（带符号）
+ * @return 左轮 PID 输出PWM值
+ */
 int16_t pid_get_left_signed_pwm(void)
 {
     // 假设 pid_left.output_raw 保存带符号输出 (-1000~1000)
-
     return (int16_t)pid_left.output_raw;
 }
+/**
+ * @brief 获取右轮 PID 输出PWM（带符号）
+ * @return 右轮 PID 输出PWM值
+ */
 int16_t pid_get_right_signed_pwm(void)
 {
     return (int16_t)pid_right.output_raw;
-}
-
-void set_speed_pid_left(float kp, float ki, float kd)
-{
-    pid_left.Kp = kp;
-    pid_left.Ki = ki;
-    pid_left.Kd = kd;
-}
-void set_speed_pid_right(float kp, float ki, float kd)
-{
-    pid_right.Kp = kp;
-    pid_right.Ki = ki;
-    pid_right.Kd = kd;
 }

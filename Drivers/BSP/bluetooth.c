@@ -8,11 +8,19 @@
 static char line[64];
 static uint8_t idx = 0;
 
+/**
+ * @brief 发送字符串到蓝牙模块
+ * @param s 要发送的字符串
+ */
 static void bt_send(const char *s)
 {
     HAL_UART_Transmit(&huart1, (uint8_t *)s, (uint16_t)strlen(s), 20);
 }
 
+/**
+ * @brief 解析并执行蓝牙命令
+ * @param cmd - 接收到的命令字符串
+ */
 static void bt_parse(char *cmd)
 {
     if (strncmp(cmd, "MODE", 4) == 0)
@@ -62,6 +70,11 @@ static void bt_parse(char *cmd)
         bt_send("ERR UNKNOWN\r\n");
     }
 }
+
+/**
+ * @brief 处理接收到的蓝牙数据字节
+ * @param b - 接收到的字节
+ */
 void BT_RxByte(uint8_t b)
 {
     if (b == '\r')
